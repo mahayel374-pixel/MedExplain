@@ -182,7 +182,7 @@ export default function TrendChart({
                   fontSize: '12px',
                 }}
                 formatter={(val, _name, item) => [
-                  `${val}${item?.payload?.unit ? ` ${item.payload.unit}` : ''} (${item?.payload?.status || 'Review'})`,
+                  `${val}${item?.payload?.unit ? ` ${item.payload.unit}` : ''} (${item?.payload?.status === 'Review' ? 'Needs Verification' : item?.payload?.status || 'Needs Verification'})`,
                   selectedTest,
                 ]}
               />

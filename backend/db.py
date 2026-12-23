@@ -3,10 +3,13 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 import uuid
 from typing import Any, Optional
+
+logger = logging.getLogger("medexplain.db")
 
 DEFAULT_DB_NAME = "medexplain"
 DEFAULT_DEV_JWT_SECRET = "medexplain-dev-secret-change-in-production"
@@ -34,8 +37,21 @@ def _b64url_decode(data: str) -> bytes:
     return base64.urlsafe_b64decode(data + padding)
 
 
+def _is_production() -> bool:
+    env_val = os.getenv("ENV", "").strip().lower()
+    render_flag = os.getenv("RENDER", "").strip().lower()
+    return env_val in {"production", "prod"} or render_flag in {"true", "1"}
+
+
 def _get_jwt_secret() -> str:
-    return os.getenv("JWT_SECRET", "").strip() or DEFAULT_DEV_JWT_SECRET
+    secret = os.getenv("JWT_SECRET", "").strip()
+    if secret:
+        return secret
+    if _is_production():
+        raise RuntimeError(
+            "JWT_SECRET environment variable must be set in production."
+        )
+    return DEFAULT_DEV_JWT_SECRET
 
 
 def hash_password(password: str) -> str:
@@ -136,6 +152,11 @@ def _get_db() -> Optional[Any]:
 
     uri = os.getenv("MONGODB_URI", "").strip()
     if _is_placeholder_uri(uri):
+        if _is_production():
+            raise RuntimeError(
+                "MONGODB_URI must be configured with a valid MongoDB Atlas URI in production."
+            )
+        logger.info("MONGODB_URI not configured; using in-memory store for local dev.")
         _use_memory = True
         return None
 
@@ -149,11 +170,21 @@ def _get_db() -> Optional[Any]:
         db["users"].create_index("email", unique=True)
         db["profiles"].create_index("user_id")
         db["reports"].create_index([("user_id", 1), ("profile_id", 1)])
+        db["reports"].create_index("report_id", unique=True)
         _mongo_client = client
         _mongo_db = db
         _use_memory = False
         return db
-    except Exception:
+    except Exception as exc:
+        if _is_production():
+            logger.error("MongoDB connection failed in production: %s", type(exc).__name__)
+            raise RuntimeError(
+                f"Failed to connect to MongoDB Atlas in production ({type(exc).__name__})."
+            ) from exc
+        logger.warning(
+            "MongoDB connection failed (%s); falling back to in-memory store for local dev.",
+            type(exc).__name__,
+        )
         _use_memory = True
         return None
 
@@ -329,6 +360,46 @@ def get_report(user_id: str, report_id: str) -> Optional[dict[str, Any]]:
         if doc and doc["user_id"] != user_id:
             doc = None
     return _strip_mongo_id(doc) if doc else None
+
+
+def get_report_owner(report_id: str) -> Optional[str]:
+    """Return owning user_id for a saved report_id, or None if not persisted."""
+    if not report_id:
+        return None
+    db = _get_db()
+    if db is not None:
+        doc = db["reports"].find_one({"report_id": report_id}, {"user_id": 1})
+        return str(doc["user_id"]) if doc and doc.get("user_id") else None
+    doc = _mem_reports.get(report_id)
+    return str(doc["user_id"]) if doc and doc.get("user_id") else None
+
+
+def update_report(
+    user_id: str,
+    report_id: str,
+    updates: dict[str, Any],
+) -> Optional[dict[str, Any]]:
+    """Update editable fields of a saved report owned by user_id."""
+    allowed = {"report_type", "report_date", "parameters", "summary", "manually_verified"}
+    clean_updates = {k: v for k, v in updates.items() if k in allowed}
+    clean_updates["updated_at"] = _now_iso()
+
+    db = _get_db()
+    if db is not None:
+        res = db["reports"].update_one(
+            {"report_id": report_id, "user_id": user_id},
+            {"$set": clean_updates},
+        )
+        if res.matched_count == 0:
+            return None
+        doc = db["reports"].find_one({"report_id": report_id, "user_id": user_id})
+        return _strip_mongo_id(doc) if doc else None
+
+    doc = _mem_reports.get(report_id)
+    if not doc or doc["user_id"] != user_id:
+        return None
+    doc.update(clean_updates)
+    return _strip_mongo_id(doc)
 
 
 def delete_report(user_id: str, report_id: str) -> bool:
