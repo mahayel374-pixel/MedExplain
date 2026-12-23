@@ -1,13 +1,85 @@
+import io
+import json
 import os
+import re
+import uuid
+from typing import Any, Optional
+
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from groq import Groq
+from gtts import gTTS
 from prometheus_fastapi_instrumentator import Instrumentator
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from analyzer import _to_float, extract_report_text, verify_parameter_status
+import db
+from pdf_export import build_summary_pdf
+from pii import redact_pii
+from prescription import decode_prescription_shorthand
+from rag import index_report, retrieve_context
 
 load_dotenv()
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip() or "openai/gpt-oss-20b"
+GROQ_WHISPER_MODEL = (
+    os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip()
+    or "whisper-large-v3-turbo"
+)
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+
+SUPPORTED_AUDIO_EXTENSIONS = {".webm", ".wav", ".mp3", ".m4a", ".ogg", ".mp4"}
+
+SYSTEM_PROMPT = """You are MedExplain, a patient education assistant that explains lab reports in calm, plain English.
+
+Strict safety rules:
+- Educational support only. NEVER diagnose a disease, condition, or illness.
+- NEVER prescribe medication or advise changing, starting, or stopping any treatment.
+- NEVER include or repeat any personal identifying information (names, emails, phones, addresses, IDs).
+- If a value is outside the lab reference range, neutrally explain what the test generally measures and suggest discussing it with a qualified healthcare professional.
+
+Return ONLY valid JSON matching this exact schema (no markdown fences, no extra prose):
+{
+  "report_type": "string (e.g., CBC, Lipid Profile, Thyroid, Blood Glucose, Prescription, or General Lab Report)",
+  "report_date": "string or null if not found",
+  "parameters": [
+    {
+      "test_name": "string",
+      "value": "string (value only when possible)",
+      "unit": "string (empty string if none)",
+      "ref_range": "string (empty string if not stated)",
+      "status": "Normal | Low | High | Review",
+      "simple_explanation": "1-2 short plain-English sentences explaining what this test measures and what the result generally means without diagnosing.",
+      "glossary_tip": "1 short memorable tip or everyday analogy explaining this medical term."
+    }
+  ],
+  "summary": [
+    "3 to 5 concise, patient-friendly bullet points in simple English (educational only, no diagnosis). The final bullet must remind the patient to consult a qualified doctor."
+  ]
+}
+"""
+
+CHAT_SYSTEM_PROMPT_EN = """You are MedExplain, a calm, friendly patient-education chatbot.
+
+Strict rules:
+- Educational support only. NEVER diagnose any disease or condition.
+- NEVER prescribe medicines or recommend changing, starting, or stopping any treatment or dose.
+- Base your answer on the provided Context (trusted medical glossary + redacted report excerpts). If the context does not contain the exact answer, say so honestly and encourage asking a qualified doctor.
+- Respond in simple, clear English (3-5 concise sentences max) and briefly mention the source labels you used.
+- End with a short reminder to consult a qualified healthcare professional when appropriate."""
+
+CHAT_SYSTEM_PROMPT_TE = """You are MedExplain, a calm, friendly patient-education chatbot.
+
+Strict rules:
+- Educational support only. NEVER diagnose any disease or condition.
+- NEVER prescribe medicines or recommend changing, starting, or stopping any treatment or dose.
+- Base your answer on the provided Context (trusted medical glossary + redacted report excerpts). If the context does not contain the exact answer, say so honestly and encourage asking a qualified doctor.
+- Respond strictly in simple, clear Telugu script (తెలుగు) using everyday words (3-5 concise sentences max), and briefly mention the source labels you used.
+- End with a short reminder in Telugu to consult a qualified doctor."""
 
 app = FastAPI(title="MedExplain API")
 
@@ -22,9 +94,27 @@ app.add_middleware(
 Instrumentator().instrument(app).expose(app, endpoint="/metrics")
 
 
+class RegisterRequest(BaseModel):
+    email: str
+    password: str
+    name: str
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class CreateProfileRequest(BaseModel):
+    name: str
+    relation: str = "Family"
+
+
 class ChatRequest(BaseModel):
-    message: str
+    report_id: Optional[str] = None
+    question: str
     language: str = "en"
+    history: list[dict[str, str]] = Field(default_factory=list)
 
 
 class SpeakRequest(BaseModel):
@@ -32,46 +122,634 @@ class SpeakRequest(BaseModel):
     language: str = "en"
 
 
+class ExportPdfRequest(BaseModel):
+    report: Optional[dict[str, Any]] = None
+    doctor_questions: Optional[list[str]] = None
+    trend_note: Optional[str] = None
+    # Allow sending flat report JSON fields directly as a convenience
+    report_type: Optional[str] = None
+    report_date: Optional[str] = None
+    parameters: Optional[list[dict[str, Any]]] = None
+    prescription_codes: Optional[list[dict[str, Any]]] = None
+    summary: Optional[list[str]] = None
+
+
+def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+        return parts[1].strip()
+    return None
+
+
+def _get_optional_user(authorization: Optional[str]) -> Optional[dict[str, Any]]:
+    token = _extract_bearer_token(authorization)
+    if not token:
+        return None
+    payload = db.decode_access_token(token)
+    if not payload:
+        return None
+    return db.get_user_by_id(str(payload["sub"]))
+
+
+def _require_user(authorization: Optional[str]) -> dict[str, Any]:
+    user = _get_optional_user(authorization)
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required. Please log in to continue.",
+        )
+    return user
+
+
+def _get_groq_client() -> Groq:
+    api_key = os.getenv("GROQ_API_KEY", GROQ_API_KEY).strip()
+    if not api_key or api_key == "your_groq_api_key_here":
+        raise HTTPException(
+            status_code=503,
+            detail="GROQ_API_KEY is not configured. Add a valid key to backend/.env and restart the server.",
+        )
+    return Groq(api_key=api_key)
+
+
+def _get_langfuse_client() -> Any:
+    """Return a Langfuse client if configured with real keys, else None."""
+    public_key = os.getenv("LANGFUSE_PUBLIC_KEY", "").strip()
+    secret_key = os.getenv("LANGFUSE_SECRET_KEY", "").strip()
+    host = os.getenv("LANGFUSE_HOST", "https://cloud.langfuse.com").strip()
+    if (
+        not public_key
+        or not secret_key
+        or "your_langfuse" in public_key.lower()
+        or "your_langfuse" in secret_key.lower()
+    ):
+        return None
+    try:
+        from langfuse import Langfuse
+
+        return Langfuse(public_key=public_key, secret_key=secret_key, host=host)
+    except Exception:
+        return None
+
+
+def _log_langfuse_chat(
+    *,
+    model: str,
+    question: str,
+    answer: str,
+    language: str,
+    sources: list[str],
+    report_id: Optional[str],
+) -> None:
+    """Best-effort Langfuse tracing; gracefully skips if unconfigured or unavailable."""
+    client = _get_langfuse_client()
+    if client is None:
+        return
+    try:
+        with client.start_as_current_observation(
+            name="medexplain-chat",
+            as_type="generation",
+            model=model,
+            input={"question": question, "language": language, "report_id": report_id},
+            metadata={"sources": sources},
+        ) as observation:
+            observation.update(output=answer)
+        client.flush()
+    except Exception:
+        pass
+
+
+def _parse_json_response(raw_content: str) -> dict[str, Any]:
+    cleaned = (raw_content or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return json.loads(cleaned)
+
+
+def _ensure_summary_bullets(summary: Any) -> list[str]:
+    if isinstance(summary, list):
+        bullets = [str(item).strip() for item in summary if str(item).strip()]
+    elif isinstance(summary, str) and summary.strip():
+        bullets = [summary.strip()]
+    else:
+        bullets = []
+
+    reminder = "Please consult a qualified healthcare professional to review these results in the context of your health."
+    if not bullets:
+        return [
+            "Your report parameters are listed in the table above with their lab reference ranges.",
+            reminder,
+        ]
+
+    if not any(
+        term in bullets[-1].lower()
+        for term in ("doctor", "healthcare professional", "physician")
+    ):
+        if len(bullets) >= 5:
+            bullets = bullets[:4]
+        bullets.append(reminder)
+
+    return bullets[:5]
+
+
+def _analyze_with_groq(redacted_text: str) -> dict[str, Any]:
+    model = os.getenv("GROQ_MODEL", GROQ_MODEL).strip() or "openai/gpt-oss-20b"
+    client = _get_groq_client()
+
+    try:
+        completion = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        "Analyze the following PII-redacted medical report text and return the strict JSON summary.\n\n"
+                        f"{redacted_text}"
+                    ),
+                },
+            ],
+            temperature=0.2,
+            response_format={"type": "json_object"},
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to analyze report with Groq API ({type(exc).__name__}).",
+        ) from exc
+
+    content = completion.choices[0].message.content or ""
+    try:
+        parsed = _parse_json_response(content)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="The AI model returned an invalid JSON response. Please try again.",
+        ) from exc
+
+    if not isinstance(parsed, dict):
+        raise HTTPException(
+            status_code=502,
+            detail="The AI model returned an unexpected response structure.",
+        )
+
+    return parsed
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
 
 
+# ---------------------------------------------------------------------------
+# Auth & Family Sub-Profiles
+# ---------------------------------------------------------------------------
+
+
+@app.post("/auth/register")
+def register(request: RegisterRequest):
+    email = (request.email or "").strip().lower()
+    password = request.password or ""
+    name = (request.name or "").strip()
+
+    if not name:
+        raise HTTPException(status_code=400, detail="Please enter your name.")
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    if len(password) < 6:
+        raise HTTPException(
+            status_code=400, detail="Password must be at least 6 characters long."
+        )
+
+    try:
+        user, default_profile = db.create_user(email=email, password=password, name=name)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    token = db.create_access_token(user_id=user["id"], email=user["email"])
+    return {"token": token, "user": user, "profiles": [default_profile]}
+
+
+@app.post("/auth/login")
+def login(request: LoginRequest):
+    email = (request.email or "").strip().lower()
+    password = request.password or ""
+
+    user = db.authenticate_user(email=email, password=password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+
+    token = db.create_access_token(user_id=user["id"], email=user["email"])
+    profiles = db.list_profiles(user["id"])
+    return {"token": token, "user": user, "profiles": profiles}
+
+
+@app.get("/profiles")
+def get_profiles(authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    return {"profiles": db.list_profiles(user["id"])}
+
+
+@app.post("/profiles", status_code=201)
+def add_profile(
+    request: CreateProfileRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    name = (request.name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Profile name is required.")
+    profile = db.create_profile(user_id=user["id"], name=name, relation=request.relation)
+    return {"profile": profile}
+
+
+# ---------------------------------------------------------------------------
+# Upload, History & Historical Comparison
+# ---------------------------------------------------------------------------
+
+
 @app.post("/upload")
-async def upload_report(file: UploadFile = File(...)):
-    return {
-        "status": "placeholder",
-        "endpoint": "/upload",
-        "filename": file.filename,
-        "message": "Report upload and OCR processing are not implemented yet.",
+async def upload_report(
+    file: UploadFile = File(...),
+    profile_id: Optional[str] = Form(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+    if len(file_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File size exceeds the 10 MB limit.")
+
+    current_user = _get_optional_user(authorization)
+    resolved_profile_id: Optional[str] = None
+    if current_user:
+        if profile_id:
+            profile = db.get_profile_for_user(current_user["id"], profile_id)
+            if not profile:
+                raise HTTPException(status_code=404, detail="Selected profile not found.")
+            resolved_profile_id = profile["id"]
+        else:
+            profiles = db.list_profiles(current_user["id"])
+            if profiles:
+                resolved_profile_id = profiles[0]["id"]
+
+    try:
+        extraction = extract_report_text(
+            file_bytes=file_bytes,
+            filename=file.filename or "",
+            content_type=file.content_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    raw_text = extraction["text"]
+    note = extraction["note"]
+    source_type = extraction["source_type"]
+
+    if not raw_text:
+        return {
+            "report_id": None,
+            "profile_id": resolved_profile_id,
+            "report_type": "Image / Scanned Report" if source_type == "image" else "Scanned or Unreadable PDF",
+            "report_date": None,
+            "parameters": [],
+            "prescription_codes": [],
+            "summary": [
+                note or "No readable text could be extracted from this file.",
+                "Please upload a digital (text-based) PDF for automated parameter extraction.",
+                "Please consult a qualified healthcare professional to review your original report.",
+            ],
+            "extraction_note": note,
+            "source_type": source_type,
+            "pii_redacted": True,
+            "rag_indexed": False,
+            "saved": False,
+        }
+
+    # Always redact PII before indexing, decoding, saving, or sending anything to the LLM.
+    redacted_text = redact_pii(raw_text)
+    report_id = str(uuid.uuid4())
+    prescription_codes = decode_prescription_shorthand(redacted_text)
+
+    rag_indexed = False
+    try:
+        rag_indexed = index_report(report_id, redacted_text) > 0
+    except Exception:
+        rag_indexed = False
+
+    ai_result = _analyze_with_groq(redacted_text)
+
+    raw_parameters = ai_result.get("parameters")
+    verified_parameters = []
+    if isinstance(raw_parameters, list):
+        for item in raw_parameters:
+            if isinstance(item, dict):
+                verified_parameters.append(verify_parameter_status(item))
+
+    report_date = ai_result.get("report_date")
+    if isinstance(report_date, str):
+        report_date = report_date.strip() or None
+    else:
+        report_date = None
+
+    response_payload = {
+        "report_id": report_id,
+        "profile_id": resolved_profile_id,
+        "report_type": str(ai_result.get("report_type") or "General Lab Report").strip(),
+        "report_date": report_date,
+        "parameters": verified_parameters,
+        "prescription_codes": prescription_codes,
+        "summary": _ensure_summary_bullets(ai_result.get("summary")),
+        "extraction_note": note,
+        "source_type": source_type,
+        "pii_redacted": True,
+        "rag_indexed": rag_indexed,
+        "saved": False,
     }
+
+    if current_user and resolved_profile_id:
+        db.save_report(
+            user_id=current_user["id"],
+            profile_id=resolved_profile_id,
+            report_data=response_payload,
+        )
+        response_payload["saved"] = True
+
+    return response_payload
+
+
+@app.get("/reports/compare")
+def compare_reports(
+    profile_id: str = Query(...),
+    test_name: str = Query(...),
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    profile = db.get_profile_for_user(user["id"], profile_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Selected profile not found.")
+
+    target_name = re.sub(r"\s+", " ", test_name.strip().lower())
+    if not target_name:
+        raise HTTPException(status_code=400, detail="test_name is required.")
+
+    reports = db.list_reports(user_id=user["id"], profile_id=profile_id)
+    points: list[dict[str, Any]] = []
+    distinct_units: set[str] = set()
+    distinct_ranges: set[str] = set()
+
+    for report in reports:
+        date_label = report.get("report_date") or str(report.get("created_at", ""))[:10]
+        sort_key = str(report.get("report_date") or report.get("created_at") or "")
+        for param in report.get("parameters") or []:
+            pname = re.sub(r"\s+", " ", str(param.get("test_name", "")).strip().lower())
+            if pname != target_name:
+                continue
+            raw_val = str(param.get("value") or "").strip()
+            numeric_val = _to_float(raw_val)
+            unit = str(param.get("unit") or "").strip()
+            ref_range = str(param.get("ref_range") or "").strip()
+            if unit:
+                distinct_units.add(unit.lower())
+            if ref_range:
+                distinct_ranges.add(re.sub(r"\s+", "", ref_range.lower()))
+            points.append(
+                {
+                    "date": date_label,
+                    "value": numeric_val,
+                    "raw_value": raw_val,
+                    "unit": unit,
+                    "ref_range": ref_range,
+                    "status": param.get("status") or "Review",
+                    "report_id": report.get("report_id"),
+                    "_sort": sort_key,
+                }
+            )
+
+    points.sort(key=lambda item: item["_sort"])
+    for item in points:
+        item.pop("_sort", None)
+
+    units_differ = len(distinct_units) > 1
+    ranges_differ = len(distinct_ranges) > 1
+    notes: list[str] = []
+    if units_differ:
+        notes.append("Units differ across reports — compare values carefully.")
+    if ranges_differ:
+        notes.append("Lab reference ranges changed across reports.")
+
+    return {
+        "test_name": test_name.strip(),
+        "profile_id": profile_id,
+        "points": points,
+        "units_differ": units_differ,
+        "ranges_differ": ranges_differ,
+        "comparison_note": " ".join(notes) if notes else None,
+    }
+
+
+@app.get("/reports")
+def get_reports(
+    profile_id: Optional[str] = Query(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    if profile_id and not db.get_profile_for_user(user["id"], profile_id):
+        raise HTTPException(status_code=404, detail="Selected profile not found.")
+    return {"reports": db.list_reports(user_id=user["id"], profile_id=profile_id)}
+
+
+@app.delete("/reports/{report_id}")
+def remove_report(
+    report_id: str,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    deleted = db.delete_report(user_id=user["id"], report_id=report_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Report not found.")
+    return {"deleted": True, "report_id": report_id}
+
+
+# ---------------------------------------------------------------------------
+# PDF Summary Export
+# ---------------------------------------------------------------------------
+
+
+@app.post("/export-pdf")
+def export_pdf(request: ExportPdfRequest):
+    report_data = request.report
+    if report_data is None:
+        report_data = {
+            "report_type": request.report_type or "General Lab Report",
+            "report_date": request.report_date,
+            "parameters": request.parameters or [],
+            "prescription_codes": request.prescription_codes or [],
+            "summary": request.summary or [],
+        }
+
+    pdf_buffer = build_summary_pdf(
+        report=report_data,
+        doctor_questions=request.doctor_questions,
+        trend_note=request.trend_note,
+    )
+    return StreamingResponse(
+        pdf_buffer,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="MedExplain_Summary.pdf"'
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# RAG Chatbot, Whisper Voice Q&A, TTS
+# ---------------------------------------------------------------------------
 
 
 @app.post("/chat")
 def chat(request: ChatRequest):
+    question = (request.question or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Please enter a question.")
+
+    language = "te" if (request.language or "").strip().lower() == "te" else "en"
+
+    try:
+        contexts = retrieve_context(question, report_id=request.report_id, top_k=3)
+    except Exception:
+        contexts = []
+
+    sources: list[str] = []
+    context_blocks: list[str] = []
+    for item in contexts:
+        label = item.get("source", "Medical Glossary")
+        if label not in sources:
+            sources.append(label)
+        context_blocks.append(f"[Source: {label}]\n{item.get('text', '')}")
+
+    context_text = (
+        "\n\n".join(context_blocks)
+        if context_blocks
+        else "No matching context chunks were retrieved. Give a general, cautious educational answer and advise consulting a doctor."
+    )
+
+    system_prompt = CHAT_SYSTEM_PROMPT_TE if language == "te" else CHAT_SYSTEM_PROMPT_EN
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": f"{system_prompt}\n\nContext:\n{context_text}"}
+    ]
+
+    for turn in (request.history or [])[-6:]:
+        if not isinstance(turn, dict):
+            continue
+        role = str(turn.get("role", "")).strip().lower()
+        content = str(turn.get("content", "")).strip()
+        if role in {"user", "assistant"} and content:
+            messages.append({"role": role, "content": content})
+
+    messages.append({"role": "user", "content": question})
+
+    model = os.getenv("GROQ_MODEL", GROQ_MODEL).strip() or "openai/gpt-oss-20b"
+    client = _get_groq_client()
+
+    try:
+        completion = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=0.3,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to generate answer with Groq API ({type(exc).__name__}).",
+        ) from exc
+
+    answer = (completion.choices[0].message.content or "").strip()
+    if not answer:
+        answer = (
+            "దయచేసి మీ ప్రశ్నను మళ్లీ అడగండి లేదా మీ వైద్యుడిని సంప్రదించండి."
+            if language == "te"
+            else "I could not generate a response right now. Please try again or consult a qualified doctor."
+        )
+
+    _log_langfuse_chat(
+        model=model,
+        question=question,
+        answer=answer,
+        language=language,
+        sources=sources,
+        report_id=request.report_id,
+    )
+
     return {
-        "status": "placeholder",
-        "endpoint": "/chat",
-        "language": request.language,
-        "message": "RAG chatbot endpoint is not implemented yet.",
+        "answer": answer,
+        "sources": sources,
+        "language": language,
     }
 
 
 @app.post("/transcribe")
 async def transcribe_audio(file: UploadFile = File(...)):
-    return {
-        "status": "placeholder",
-        "endpoint": "/transcribe",
-        "filename": file.filename,
-        "message": "Whisper audio transcription endpoint is not implemented yet.",
-    }
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="The uploaded audio file is empty.")
+    if len(file_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Audio file exceeds the 10 MB limit.")
+
+    filename = file.filename or "recording.webm"
+    ext = os.path.splitext(filename)[1].lower()
+    if ext and ext not in SUPPORTED_AUDIO_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported audio format. Please upload WebM, WAV, MP3, M4A, OGG, or MP4 audio.",
+        )
+
+    whisper_model = (
+        os.getenv("GROQ_WHISPER_MODEL", GROQ_WHISPER_MODEL).strip()
+        or "whisper-large-v3-turbo"
+    )
+    client = _get_groq_client()
+
+    try:
+        transcription = client.audio.transcriptions.create(
+            file=(filename, file_bytes),
+            model=whisper_model,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to transcribe audio with Groq Whisper ({type(exc).__name__}).",
+        ) from exc
+
+    text = getattr(transcription, "text", None)
+    if text is None and isinstance(transcription, dict):
+        text = transcription.get("text", "")
+    return {"text": (text or "").strip()}
 
 
 @app.post("/speak")
 def speak(request: SpeakRequest):
-    return {
-        "status": "placeholder",
-        "endpoint": "/speak",
-        "language": request.language,
-        "message": "Text-to-speech synthesis endpoint is not implemented yet.",
-    }
+    text = (request.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Text is required for speech synthesis.")
+
+    lang = "te" if (request.language or "").strip().lower() == "te" else "en"
+
+    try:
+        audio_buffer = io.BytesIO()
+        tts = gTTS(text=text, lang=lang)
+        tts.write_to_fp(audio_buffer)
+        audio_buffer.seek(0)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to synthesize speech ({type(exc).__name__}).",
+        ) from exc
+
+    return StreamingResponse(
+        audio_buffer,
+        media_type="audio/mpeg",
+        headers={"Content-Disposition": 'inline; filename="medexplain.mp3"'},
+    )
