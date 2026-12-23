@@ -1,24 +1,36 @@
+import io
 import json
 import os
 import re
-from typing import Any
+import uuid
+from typing import Any, Optional
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from groq import Groq
+from gtts import gTTS
 from prometheus_fastapi_instrumentator import Instrumentator
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from analyzer import extract_report_text, verify_parameter_status
 from pii import redact_pii
+from prescription import decode_prescription_shorthand
+from rag import index_report, retrieve_context
 
 load_dotenv()
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip() or "openai/gpt-oss-20b"
+GROQ_WHISPER_MODEL = (
+    os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip()
+    or "whisper-large-v3-turbo"
+)
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+
+SUPPORTED_AUDIO_EXTENSIONS = {".webm", ".wav", ".mp3", ".m4a", ".ogg", ".mp4"}
 
 SYSTEM_PROMPT = """You are MedExplain, a patient education assistant that explains lab reports in calm, plain English.
 
@@ -49,6 +61,24 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no extra 
 }
 """
 
+CHAT_SYSTEM_PROMPT_EN = """You are MedExplain, a calm, friendly patient-education chatbot.
+
+Strict rules:
+- Educational support only. NEVER diagnose any disease or condition.
+- NEVER prescribe medicines or recommend changing, starting, or stopping any treatment or dose.
+- Base your answer on the provided Context (trusted medical glossary + redacted report excerpts). If the context does not contain the exact answer, say so honestly and encourage asking a qualified doctor.
+- Respond in simple, clear English (3-5 concise sentences max) and briefly mention the source labels you used.
+- End with a short reminder to consult a qualified healthcare professional when appropriate."""
+
+CHAT_SYSTEM_PROMPT_TE = """You are MedExplain, a calm, friendly patient-education chatbot.
+
+Strict rules:
+- Educational support only. NEVER diagnose any disease or condition.
+- NEVER prescribe medicines or recommend changing, starting, or stopping any treatment or dose.
+- Base your answer on the provided Context (trusted medical glossary + redacted report excerpts). If the context does not contain the exact answer, say so honestly and encourage asking a qualified doctor.
+- Respond strictly in simple, clear Telugu script (తెలుగు) using everyday words (3-5 concise sentences max), and briefly mention the source labels you used.
+- End with a short reminder in Telugu to consult a qualified doctor."""
+
 app = FastAPI(title="MedExplain API")
 
 app.add_middleware(
@@ -63,13 +93,72 @@ Instrumentator().instrument(app).expose(app, endpoint="/metrics")
 
 
 class ChatRequest(BaseModel):
-    message: str
+    report_id: Optional[str] = None
+    question: str
     language: str = "en"
+    history: list[dict[str, str]] = Field(default_factory=list)
 
 
 class SpeakRequest(BaseModel):
     text: str
     language: str = "en"
+
+
+def _get_groq_client() -> Groq:
+    api_key = os.getenv("GROQ_API_KEY", GROQ_API_KEY).strip()
+    if not api_key or api_key == "your_groq_api_key_here":
+        raise HTTPException(
+            status_code=503,
+            detail="GROQ_API_KEY is not configured. Add a valid key to backend/.env and restart the server.",
+        )
+    return Groq(api_key=api_key)
+
+
+def _get_langfuse_client() -> Any:
+    """Return a Langfuse client if configured with real keys, else None."""
+    public_key = os.getenv("LANGFUSE_PUBLIC_KEY", "").strip()
+    secret_key = os.getenv("LANGFUSE_SECRET_KEY", "").strip()
+    host = os.getenv("LANGFUSE_HOST", "https://cloud.langfuse.com").strip()
+    if (
+        not public_key
+        or not secret_key
+        or "your_langfuse" in public_key.lower()
+        or "your_langfuse" in secret_key.lower()
+    ):
+        return None
+    try:
+        from langfuse import Langfuse
+
+        return Langfuse(public_key=public_key, secret_key=secret_key, host=host)
+    except Exception:
+        return None
+
+
+def _log_langfuse_chat(
+    *,
+    model: str,
+    question: str,
+    answer: str,
+    language: str,
+    sources: list[str],
+    report_id: Optional[str],
+) -> None:
+    """Best-effort Langfuse tracing; gracefully skips if unconfigured or unavailable."""
+    client = _get_langfuse_client()
+    if client is None:
+        return
+    try:
+        with client.start_as_current_observation(
+            name="medexplain-chat",
+            as_type="generation",
+            model=model,
+            input={"question": question, "language": language, "report_id": report_id},
+            metadata={"sources": sources},
+        ) as observation:
+            observation.update(output=answer)
+        client.flush()
+    except Exception:
+        pass
 
 
 def _parse_json_response(raw_content: str) -> dict[str, Any]:
@@ -95,7 +184,10 @@ def _ensure_summary_bullets(summary: Any) -> list[str]:
             reminder,
         ]
 
-    if not any("doctor" in b.lower() or "healthcare professional" in b.lower() or "physician" in b.lower() for b in bullets[-1:]):
+    if not any(
+        term in bullets[-1].lower()
+        for term in ("doctor", "healthcare professional", "physician")
+    ):
         if len(bullets) >= 5:
             bullets = bullets[:4]
         bullets.append(reminder)
@@ -104,15 +196,8 @@ def _ensure_summary_bullets(summary: Any) -> list[str]:
 
 
 def _analyze_with_groq(redacted_text: str) -> dict[str, Any]:
-    api_key = os.getenv("GROQ_API_KEY", GROQ_API_KEY).strip()
-    if not api_key or api_key == "your_groq_api_key_here":
-        raise HTTPException(
-            status_code=503,
-            detail="GROQ_API_KEY is not configured. Add a valid key to backend/.env and restart the server.",
-        )
-
     model = os.getenv("GROQ_MODEL", GROQ_MODEL).strip() or "openai/gpt-oss-20b"
-    client = Groq(api_key=api_key)
+    client = _get_groq_client()
 
     try:
         completion = client.chat.completions.create(
@@ -182,9 +267,11 @@ async def upload_report(file: UploadFile = File(...)):
 
     if not raw_text:
         return {
+            "report_id": None,
             "report_type": "Image / Scanned Report" if source_type == "image" else "Scanned or Unreadable PDF",
             "report_date": None,
             "parameters": [],
+            "prescription_codes": [],
             "summary": [
                 note or "No readable text could be extracted from this file.",
                 "Please upload a digital (text-based) PDF for automated parameter extraction.",
@@ -193,10 +280,19 @@ async def upload_report(file: UploadFile = File(...)):
             "extraction_note": note,
             "source_type": source_type,
             "pii_redacted": True,
+            "rag_indexed": False,
         }
 
-    # Always redact PII before sending anything to the LLM.
+    # Always redact PII before indexing, decoding, or sending anything to the LLM.
     redacted_text = redact_pii(raw_text)
+    report_id = str(uuid.uuid4())
+    prescription_codes = decode_prescription_shorthand(redacted_text)
+
+    rag_indexed = False
+    try:
+        rag_indexed = index_report(report_id, redacted_text) > 0
+    except Exception:
+        rag_indexed = False
 
     ai_result = _analyze_with_groq(redacted_text)
 
@@ -214,41 +310,160 @@ async def upload_report(file: UploadFile = File(...)):
         report_date = None
 
     return {
+        "report_id": report_id,
         "report_type": str(ai_result.get("report_type") or "General Lab Report").strip(),
         "report_date": report_date,
         "parameters": verified_parameters,
+        "prescription_codes": prescription_codes,
         "summary": _ensure_summary_bullets(ai_result.get("summary")),
         "extraction_note": note,
         "source_type": source_type,
         "pii_redacted": True,
+        "rag_indexed": rag_indexed,
     }
 
 
 @app.post("/chat")
 def chat(request: ChatRequest):
+    question = (request.question or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Please enter a question.")
+
+    language = "te" if (request.language or "").strip().lower() == "te" else "en"
+
+    try:
+        contexts = retrieve_context(question, report_id=request.report_id, top_k=3)
+    except Exception:
+        contexts = []
+
+    sources: list[str] = []
+    context_blocks: list[str] = []
+    for item in contexts:
+        label = item.get("source", "Medical Glossary")
+        if label not in sources:
+            sources.append(label)
+        context_blocks.append(f"[Source: {label}]\n{item.get('text', '')}")
+
+    context_text = (
+        "\n\n".join(context_blocks)
+        if context_blocks
+        else "No matching context chunks were retrieved. Give a general, cautious educational answer and advise consulting a doctor."
+    )
+
+    system_prompt = CHAT_SYSTEM_PROMPT_TE if language == "te" else CHAT_SYSTEM_PROMPT_EN
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": f"{system_prompt}\n\nContext:\n{context_text}"}
+    ]
+
+    for turn in (request.history or [])[-6:]:
+        if not isinstance(turn, dict):
+            continue
+        role = str(turn.get("role", "")).strip().lower()
+        content = str(turn.get("content", "")).strip()
+        if role in {"user", "assistant"} and content:
+            messages.append({"role": role, "content": content})
+
+    messages.append({"role": "user", "content": question})
+
+    model = os.getenv("GROQ_MODEL", GROQ_MODEL).strip() or "openai/gpt-oss-20b"
+    client = _get_groq_client()
+
+    try:
+        completion = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=0.3,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to generate answer with Groq API ({type(exc).__name__}).",
+        ) from exc
+
+    answer = (completion.choices[0].message.content or "").strip()
+    if not answer:
+        answer = (
+            "దయచేసి మీ ప్రశ్నను మళ్లీ అడగండి లేదా మీ వైద్యుడిని సంప్రదించండి."
+            if language == "te"
+            else "I could not generate a response right now. Please try again or consult a qualified doctor."
+        )
+
+    _log_langfuse_chat(
+        model=model,
+        question=question,
+        answer=answer,
+        language=language,
+        sources=sources,
+        report_id=request.report_id,
+    )
+
     return {
-        "status": "placeholder",
-        "endpoint": "/chat",
-        "language": request.language,
-        "message": "RAG chatbot endpoint is not implemented yet.",
+        "answer": answer,
+        "sources": sources,
+        "language": language,
     }
 
 
 @app.post("/transcribe")
 async def transcribe_audio(file: UploadFile = File(...)):
-    return {
-        "status": "placeholder",
-        "endpoint": "/transcribe",
-        "filename": file.filename,
-        "message": "Whisper audio transcription endpoint is not implemented yet.",
-    }
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="The uploaded audio file is empty.")
+    if len(file_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Audio file exceeds the 10 MB limit.")
+
+    filename = file.filename or "recording.webm"
+    ext = os.path.splitext(filename)[1].lower()
+    if ext and ext not in SUPPORTED_AUDIO_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported audio format. Please upload WebM, WAV, MP3, M4A, OGG, or MP4 audio.",
+        )
+
+    whisper_model = (
+        os.getenv("GROQ_WHISPER_MODEL", GROQ_WHISPER_MODEL).strip()
+        or "whisper-large-v3-turbo"
+    )
+    client = _get_groq_client()
+
+    try:
+        transcription = client.audio.transcriptions.create(
+            file=(filename, file_bytes),
+            model=whisper_model,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to transcribe audio with Groq Whisper ({type(exc).__name__}).",
+        ) from exc
+
+    text = getattr(transcription, "text", None)
+    if text is None and isinstance(transcription, dict):
+        text = transcription.get("text", "")
+    return {"text": (text or "").strip()}
 
 
 @app.post("/speak")
 def speak(request: SpeakRequest):
-    return {
-        "status": "placeholder",
-        "endpoint": "/speak",
-        "language": request.language,
-        "message": "Text-to-speech synthesis endpoint is not implemented yet.",
-    }
+    text = (request.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Text is required for speech synthesis.")
+
+    lang = "te" if (request.language or "").strip().lower() == "te" else "en"
+
+    try:
+        audio_buffer = io.BytesIO()
+        tts = gTTS(text=text, lang=lang)
+        tts.write_to_fp(audio_buffer)
+        audio_buffer.seek(0)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to synthesize speech ({type(exc).__name__}).",
+        ) from exc
+
+    return StreamingResponse(
+        audio_buffer,
+        media_type="audio/mpeg",
+        headers={"Content-Disposition": 'inline; filename="medexplain.mp3"'},
+    )

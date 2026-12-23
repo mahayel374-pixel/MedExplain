@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
@@ -46,6 +46,24 @@ function App() {
   const [result, setResult] = useState(null)
   const [selectedParam, setSelectedParam] = useState(null)
 
+  // Multilingual & audio state
+  const [language, setLanguage] = useState('en')
+  const [isSpeaking, setIsSpeaking] = useState(false)
+  const [speakError, setSpeakError] = useState('')
+  const [audioUrl, setAudioUrl] = useState('')
+  const audioRef = useRef(null)
+
+  // Chatbot & voice recording state
+  const [question, setQuestion] = useState('')
+  const [chatHistory, setChatHistory] = useState([])
+  const [chatLoading, setChatLoading] = useState(false)
+  const [chatError, setChatError] = useState('')
+  const [isRecording, setIsRecording] = useState(false)
+  const [isTranscribing, setIsTranscribing] = useState(false)
+  const mediaRecorderRef = useRef(null)
+  const audioChunksRef = useRef([])
+  const chatEndRef = useRef(null)
+
   useEffect(() => {
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
@@ -55,6 +73,18 @@ function App() {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
+
+  useEffect(() => {
+    return () => {
+      if (audioUrl) {
+        URL.revokeObjectURL(audioUrl)
+      }
+    }
+  }, [audioUrl])
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [chatHistory, chatLoading])
 
   const validateAndSelectFile = (file) => {
     if (!file) return
@@ -92,6 +122,13 @@ function App() {
     setError('')
     setResult(null)
     setSelectedParam(null)
+    setChatHistory([])
+    setChatError('')
+    setSpeakError('')
+    if (audioUrl) {
+      URL.revokeObjectURL(audioUrl)
+      setAudioUrl('')
+    }
 
     try {
       const formData = new FormData()
@@ -120,8 +157,151 @@ function App() {
     }
   }
 
+  const handleReadAloud = async () => {
+    const summaryText = (result?.summary || []).join(' ').trim()
+    if (!summaryText) return
+
+    setIsSpeaking(true)
+    setSpeakError('')
+
+    try {
+      const response = await fetch(`${API_URL}/speak`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: summaryText, language }),
+      })
+
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null)
+        throw new Error(payload?.detail || `Speech failed (${response.status}).`)
+      }
+
+      const blob = await response.blob()
+      if (audioUrl) {
+        URL.revokeObjectURL(audioUrl)
+      }
+      const nextUrl = URL.createObjectURL(blob)
+      setAudioUrl(nextUrl)
+
+      setTimeout(() => {
+        audioRef.current?.play().catch(() => {})
+      }, 50)
+    } catch (err) {
+      setSpeakError(err.message || 'Could not generate audio summary.')
+    } finally {
+      setIsSpeaking(false)
+    }
+  }
+
+  const handleSendQuestion = async (event) => {
+    event.preventDefault()
+    const trimmed = question.trim()
+    if (!trimmed || chatLoading) return
+
+    const userMessage = { role: 'user', content: trimmed }
+    const nextHistory = [...chatHistory, userMessage]
+    setChatHistory(nextHistory)
+    setQuestion('')
+    setChatLoading(true)
+    setChatError('')
+
+    try {
+      const response = await fetch(`${API_URL}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          report_id: result?.report_id || null,
+          question: trimmed,
+          language,
+          history: chatHistory.map(({ role, content }) => ({ role, content })),
+        }),
+      })
+
+      const payload = await response.json().catch(() => null)
+      if (!response.ok) {
+        throw new Error(payload?.detail || `Chat failed (${response.status}).`)
+      }
+
+      setChatHistory([
+        ...nextHistory,
+        {
+          role: 'assistant',
+          content: payload.answer || 'No response returned.',
+          sources: payload.sources || [],
+          language: payload.language || language,
+        },
+      ])
+    } catch (err) {
+      setChatError(err.message || 'Could not reach the chatbot service.')
+    } finally {
+      setChatLoading(false)
+    }
+  }
+
+  const handleToggleRecording = async () => {
+    setChatError('')
+
+    if (isRecording) {
+      mediaRecorderRef.current?.stop()
+      setIsRecording(false)
+      return
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setChatError('Voice recording is not supported in this browser.')
+      return
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const recorder = new MediaRecorder(stream)
+      audioChunksRef.current = []
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data)
+        }
+      }
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop())
+        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' })
+        if (!blob.size) return
+
+        setIsTranscribing(true)
+        try {
+          const formData = new FormData()
+          formData.append('file', blob, 'question.webm')
+
+          const response = await fetch(`${API_URL}/transcribe`, {
+            method: 'POST',
+            body: formData,
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok) {
+            throw new Error(payload?.detail || `Transcription failed (${response.status}).`)
+          }
+          if (payload?.text) {
+            setQuestion((prev) => (prev ? `${prev} ${payload.text}` : payload.text))
+          }
+        } catch (err) {
+          setChatError(err.message || 'Failed to transcribe audio.')
+        } finally {
+          setIsTranscribing(false)
+        }
+      }
+
+      mediaRecorderRef.current = recorder
+      recorder.start()
+      setIsRecording(true)
+    } catch {
+      setChatError('Microphone permission was denied or unavailable.')
+    }
+  }
+
   const parameters = result?.parameters || []
   const summary = result?.summary || []
+  const prescriptionCodes = result?.prescription_codes || []
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
@@ -136,7 +316,7 @@ function App() {
 
       {/* Header */}
       <header className="bg-white border-b border-slate-200">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
+        <div className="mx-auto max-w-5xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="h-9 w-9 rounded-xl bg-teal-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">
               M
@@ -150,10 +330,43 @@ function App() {
               </p>
             </div>
           </div>
-          <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-teal-50 border border-teal-200 px-3 py-1 text-xs font-medium text-teal-800">
-            <span className="h-1.5 w-1.5 rounded-full bg-teal-600" />
-            PII Auto-Redacted
-          </span>
+
+          <div className="flex items-center gap-3">
+            {/* Language Toggle */}
+            <div
+              role="group"
+              aria-label="Language toggle"
+              className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 text-xs font-semibold"
+            >
+              <button
+                type="button"
+                onClick={() => setLanguage('en')}
+                className={`rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${
+                  language === 'en'
+                    ? 'bg-white text-teal-700 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                English
+              </button>
+              <button
+                type="button"
+                onClick={() => setLanguage('te')}
+                className={`rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${
+                  language === 'te'
+                    ? 'bg-white text-teal-700 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                తెలుగు
+              </button>
+            </div>
+
+            <span className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-teal-50 border border-teal-200 px-3 py-1 text-xs font-medium text-teal-800">
+              <span className="h-1.5 w-1.5 rounded-full bg-teal-600" />
+              PII Auto-Redacted
+            </span>
+          </div>
         </div>
       </header>
 
@@ -290,12 +503,28 @@ function App() {
               </div>
             )}
 
-            {/* Simple Summary Card */}
+            {/* Simple Summary Card with Read Aloud */}
             {summary.length > 0 && (
               <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-6">
-                <h3 className="text-base font-semibold text-slate-900">
-                  Simple Summary
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Simple Summary
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={handleReadAloud}
+                    disabled={isSpeaking}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    <span aria-hidden="true">🔊</span>
+                    {isSpeaking
+                      ? 'Generating audio...'
+                      : language === 'te'
+                        ? 'Read Aloud (తెలుగు)'
+                        : 'Read Aloud'}
+                  </button>
+                </div>
+
                 <ul className="mt-3 space-y-2.5">
                   {summary.map((bullet, idx) => (
                     <li
@@ -307,8 +536,179 @@ function App() {
                     </li>
                   ))}
                 </ul>
+
+                {speakError && (
+                  <p className="mt-3 text-xs text-rose-700">{speakError}</p>
+                )}
+
+                {audioUrl && (
+                  <audio
+                    ref={audioRef}
+                    controls
+                    src={audioUrl}
+                    className="mt-4 w-full h-10"
+                  />
+                )}
               </section>
             )}
+
+            {/* Prescription Shorthand Decoder Card */}
+            {prescriptionCodes.length > 0 && (
+              <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-6">
+                <h3 className="text-base font-semibold text-slate-900">
+                  Prescription Shorthand Decoder
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Educational reference only — never change dosing without
+                  consulting your doctor or pharmacist.
+                </p>
+                <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {prescriptionCodes.map((item) => (
+                    <div
+                      key={item.code}
+                      className="rounded-xl bg-slate-50 border border-slate-200 p-3.5"
+                    >
+                      <span className="inline-block rounded-md bg-teal-600 px-2 py-0.5 text-xs font-bold text-white">
+                        {item.code}
+                      </span>
+                      <p className="mt-2 text-sm font-medium text-slate-800">
+                        {item.meaning_en}
+                      </p>
+                      <p className="mt-0.5 text-sm text-teal-800">
+                        {item.meaning_te}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Interactive Medical Report Chatbot */}
+            <section className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Ask MedExplain Chatbot
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Answers grounded in trusted medical definitions and your
+                    redacted report ({language === 'te' ? 'తెలుగు' : 'English'})
+                  </p>
+                </div>
+                <span className="text-xs font-medium text-slate-500">
+                  {result.rag_indexed
+                    ? 'Report indexed with FAISS'
+                    : 'Medical glossary active'}
+                </span>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <div className="max-h-80 overflow-y-auto space-y-3 rounded-xl bg-slate-50 border border-slate-200 p-4">
+                  {chatHistory.length === 0 ? (
+                    <p className="text-sm text-slate-500 text-center py-6">
+                      {language === 'te'
+                        ? 'మీ రిపోర్ట్ గురించి ఏదైనా ప్రశ్న అడగండి (ఉదా: "హీమోగ్లోబిన్ అంటే ఏమిటి?")'
+                        : 'Ask a follow-up question about your report (e.g., "What does Hemoglobin measure?").'}
+                    </p>
+                  ) : (
+                    chatHistory.map((msg, idx) => (
+                      <div
+                        key={idx}
+                        className={`flex ${
+                          msg.role === 'user' ? 'justify-end' : 'justify-start'
+                        }`}
+                      >
+                        <div
+                          className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                            msg.role === 'user'
+                              ? 'bg-teal-600 text-white'
+                              : 'bg-white border border-slate-200 text-slate-800 shadow-xs'
+                          }`}
+                        >
+                          <p className="whitespace-pre-wrap">{msg.content}</p>
+                          {msg.role === 'assistant' &&
+                            Array.isArray(msg.sources) &&
+                            msg.sources.length > 0 && (
+                              <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap gap-1.5">
+                                {msg.sources.map((src, sIdx) => (
+                                  <span
+                                    key={sIdx}
+                                    className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600"
+                                  >
+                                    {src}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+
+                  {chatLoading && (
+                    <div className="flex justify-start">
+                      <div className="rounded-2xl bg-white border border-slate-200 px-4 py-2.5 text-sm text-slate-500">
+                        {language === 'te' ? 'సమాధానం సిద్ధం అవుతోంది...' : 'Thinking...'}
+                      </div>
+                    </div>
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+
+                {chatError && (
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-800">
+                    {chatError}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={handleSendQuestion}
+                  className="flex items-center gap-2"
+                >
+                  <button
+                    type="button"
+                    onClick={handleToggleRecording}
+                    disabled={isTranscribing || chatLoading}
+                    title={
+                      isRecording
+                        ? 'Stop recording'
+                        : 'Ask with voice (English / Telugu / Hindi)'
+                    }
+                    aria-label={isRecording ? 'Stop recording' : 'Start voice recording'}
+                    className={`shrink-0 inline-flex h-10 w-10 items-center justify-center rounded-xl border text-base transition-colors cursor-pointer disabled:opacity-60 ${
+                      isRecording
+                        ? 'border-rose-300 bg-rose-50 text-rose-700 animate-pulse'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {isRecording ? '⏹' : '🎤'}
+                  </button>
+
+                  <input
+                    type="text"
+                    value={question}
+                    onChange={(e) => setQuestion(e.target.value)}
+                    placeholder={
+                      isTranscribing
+                        ? 'Transcribing voice...'
+                        : language === 'te'
+                          ? 'మీ ప్రశ్నను ఇక్కడ టైప్ చేయండి...'
+                          : 'Type your question about this report...'
+                    }
+                    disabled={isTranscribing}
+                    className="flex-1 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20 disabled:bg-slate-50"
+                  />
+
+                  <button
+                    type="submit"
+                    disabled={!question.trim() || chatLoading || isTranscribing}
+                    className="shrink-0 rounded-xl bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    Send
+                  </button>
+                </form>
+              </div>
+            </section>
 
             {/* Parameters Table */}
             {parameters.length > 0 && (
