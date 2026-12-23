@@ -213,6 +213,21 @@ export function AuthProvider({ children }) {
     return key
   }, [])
 
+  const updateReportInState = useCallback((routeId, updatedReport) => {
+    if (!routeId || !updatedReport) return
+    setSessionReports((prev) => ({
+      ...prev,
+      [routeId]: { ...updatedReport, _routeId: routeId },
+    }))
+    if (updatedReport.report_id) {
+      setSavedReports((prev) =>
+        prev.map((r) =>
+          r.report_id === updatedReport.report_id ? { ...r, ...updatedReport } : r
+        )
+      )
+    }
+  }, [])
+
   const getReportById = useCallback(
     (id) => {
       if (!id) return null
@@ -260,6 +275,7 @@ export function AuthProvider({ children }) {
         createProfile,
         deleteReport,
         registerSessionReport,
+        updateReportInState,
         getReportById,
         refreshReports,
       }}

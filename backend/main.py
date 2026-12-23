@@ -16,12 +16,23 @@ from gtts import gTTS
 from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import BaseModel, Field
 
-from analyzer import _to_float, extract_report_text, verify_parameter_status
+from analyzer import (
+    DEFAULT_GROQ_VISION_MODEL,
+    _to_float,
+    extract_report_text,
+    verify_parameter_status,
+)
 import db
 from pdf_export import build_summary_pdf
 from pii import redact_pii
 from prescription import decode_prescription_shorthand
-from rag import get_report_index_owner, index_report, remove_report_index, retrieve_context
+from rag import (
+    get_report_index_owner,
+    index_report,
+    remove_report_index,
+    retrieve_context,
+    retrieve_glossary_fallback,
+)
 
 load_dotenv()
 
@@ -41,6 +52,10 @@ FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 ALLOWED_ORIGINS = _parse_allowed_origins(FRONTEND_URL)
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip() or "openai/gpt-oss-20b"
+GROQ_VISION_MODEL = (
+    os.getenv("GROQ_VISION_MODEL", DEFAULT_GROQ_VISION_MODEL).strip()
+    or DEFAULT_GROQ_VISION_MODEL
+)
 GROQ_WHISPER_MODEL = (
     os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip()
     or "whisper-large-v3-turbo"
@@ -130,6 +145,22 @@ class ChatRequest(BaseModel):
     question: str
     language: str = "en"
     history: list[dict[str, str]] = Field(default_factory=list)
+    report_context: Optional[str] = None
+
+
+class VerifyParametersRequest(BaseModel):
+    parameters: list[dict[str, Any]]
+    report_type: Optional[str] = None
+    report_date: Optional[str] = None
+
+
+class TranslateRequest(BaseModel):
+    target_language: str = "te"
+    report_type: Optional[str] = None
+    summary: list[str] = Field(default_factory=list)
+    parameters: list[dict[str, Any]] = Field(default_factory=list)
+    doctor_questions: list[str] = Field(default_factory=list)
+    trend_note: Optional[str] = None
 
 
 class SpeakRequest(BaseModel):
@@ -463,11 +494,19 @@ async def upload_report(
             if profiles:
                 resolved_profile_id = profiles[0]["id"]
 
+    groq_key = os.getenv("GROQ_API_KEY", GROQ_API_KEY).strip()
+    vision_model = (
+        os.getenv("GROQ_VISION_MODEL", GROQ_VISION_MODEL).strip()
+        or DEFAULT_GROQ_VISION_MODEL
+    )
+
     try:
         extraction = extract_report_text(
             file_bytes=file_bytes,
             filename=file.filename or "",
             content_type=file.content_type,
+            groq_api_key=groq_key,
+            vision_model=vision_model,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -475,6 +514,7 @@ async def upload_report(
     raw_text = extraction["text"]
     note = extraction["note"]
     source_type = extraction["source_type"]
+    ocr_used = bool(extraction.get("ocr_used"))
 
     if not raw_text:
         return {
@@ -486,11 +526,12 @@ async def upload_report(
             "prescription_codes": [],
             "summary": [
                 note or "No readable text could be extracted from this file.",
-                "Please upload a digital (text-based) PDF for automated parameter extraction.",
+                "You can still ask general medical questions in the chatbot below (in English or Telugu) or add parameters manually.",
                 "Please consult a qualified healthcare professional to review your original report.",
             ],
             "extraction_note": note,
             "source_type": source_type,
+            "ocr_used": ocr_used,
             "pii_redacted": True,
             "rag_indexed": False,
             "saved": False,
@@ -541,6 +582,7 @@ async def upload_report(
         "summary": _ensure_summary_bullets(ai_result.get("summary")),
         "extraction_note": note,
         "source_type": source_type,
+        "ocr_used": ocr_used,
         "pii_redacted": True,
         "rag_indexed": rag_indexed,
         "saved": False,
@@ -641,6 +683,62 @@ def get_reports(
     return {"reports": db.list_reports(user_id=user["id"], profile_id=profile_id)}
 
 
+@app.post("/verify-parameters")
+def verify_parameters_guest(request: VerifyParametersRequest):
+    """Deterministically re-verify manually edited parameters (works for guest session views too)."""
+    verified = [
+        verify_parameter_status(item)
+        for item in (request.parameters or [])
+        if isinstance(item, dict)
+    ]
+    return {
+        "parameters": verified,
+        "report_type": request.report_type,
+        "report_date": request.report_date,
+        "manually_verified": True,
+    }
+
+
+@app.patch("/reports/{report_id}")
+def update_saved_report(
+    report_id: str,
+    request: VerifyParametersRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    """Update and deterministically re-verify parameters on a saved report owned by caller."""
+    user = _require_user(authorization)
+    verified = [
+        verify_parameter_status(item)
+        for item in (request.parameters or [])
+        if isinstance(item, dict)
+    ]
+    updates: dict[str, Any] = {
+        "parameters": verified,
+        "manually_verified": True,
+    }
+    if request.report_type is not None:
+        updates["report_type"] = request.report_type.strip() or "General Lab Report"
+    if request.report_date is not None:
+        updates["report_date"] = request.report_date.strip() or None
+
+    updated = db.update_report(user_id=user["id"], report_id=report_id, updates=updates)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Report not found.")
+
+    # Refresh in-memory RAG context with redacted verified parameters
+    param_lines = "\n".join(
+        f"{p['test_name']}: {p['value']} {p['unit']} (Ref: {p['ref_range']}) [{p['status']}]"
+        for p in verified
+    )
+    if param_lines:
+        try:
+            index_report(report_id, redact_pii(param_lines), owner_id=user["id"])
+        except Exception as exc:
+            logger.warning("FAISS re-index skipped for report %s: %s", report_id, type(exc).__name__)
+
+    return updated
+
+
 @app.delete("/reports/{report_id}")
 def remove_report(
     report_id: str,
@@ -690,6 +788,144 @@ def export_pdf(request: ExportPdfRequest):
 # ---------------------------------------------------------------------------
 
 
+TRANSLATE_SYSTEM_PROMPT = """You are MedExplain's medical education translator.
+Translate the provided patient-education JSON fields into natural, simple, respectful Telugu script (తెలుగు).
+
+Rules:
+- Educational support only. NEVER diagnose a disease, prescribe medicines, or recommend changing treatment.
+- Keep common medical test acronyms understandable in Telugu, e.g. "హీమోగ్లోబిన్ (Hemoglobin)", "ఎల్‌డిఎల్ కొలెస్ట్రాల్ (LDL)".
+- Keep numeric values, units, and reference ranges accurate and unchanged.
+- Do NOT include any personal identifying information.
+- Return ONLY valid JSON with these exact keys:
+{
+  "report_type": "string in Telugu (with acronym in English if helpful)",
+  "summary": ["array of translated Telugu bullet points, preserving order"],
+  "parameters": [
+    {
+      "test_name": "string (original test_name unchanged for matching)",
+      "display_name": "Telugu name with English acronym in parentheses",
+      "simple_explanation": "plain Telugu explanation",
+      "glossary_tip": "short Telugu tip/analogy"
+    }
+  ],
+  "doctor_questions": ["array of translated Telugu questions"],
+  "trend_note": "translated Telugu string or null"
+}"""
+
+
+@app.post("/translate")
+def translate_report(request: TranslateRequest):
+    target_lang = (request.target_language or "te").strip().lower()
+    if target_lang != "te":
+        return {
+            "target_language": "en",
+            "report_type": request.report_type,
+            "summary": request.summary,
+            "parameters": [
+                {
+                    "test_name": str(p.get("test_name") or ""),
+                    "display_name": str(p.get("test_name") or ""),
+                    "simple_explanation": str(p.get("simple_explanation") or ""),
+                    "glossary_tip": str(p.get("glossary_tip") or ""),
+                }
+                for p in (request.parameters or [])
+                if isinstance(p, dict)
+            ],
+            "doctor_questions": request.doctor_questions,
+            "trend_note": request.trend_note,
+        }
+
+    payload_to_translate = {
+        "report_type": redact_pii(str(request.report_type or "General Lab Report")),
+        "summary": [redact_pii(str(b)) for b in (request.summary or []) if str(b).strip()],
+        "parameters": [
+            {
+                "test_name": str(p.get("test_name") or ""),
+                "simple_explanation": redact_pii(str(p.get("simple_explanation") or "")),
+                "glossary_tip": redact_pii(str(p.get("glossary_tip") or "")),
+            }
+            for p in (request.parameters or [])
+            if isinstance(p, dict)
+        ],
+        "doctor_questions": [
+            redact_pii(str(q)) for q in (request.doctor_questions or []) if str(q).strip()
+        ],
+        "trend_note": redact_pii(request.trend_note) if request.trend_note else None,
+    }
+
+    model = os.getenv("GROQ_MODEL", GROQ_MODEL).strip() or "openai/gpt-oss-20b"
+    client = _get_groq_client()
+
+    try:
+        completion = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": TRANSLATE_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": json.dumps(payload_to_translate, ensure_ascii=False),
+                },
+            ],
+            temperature=0.2,
+            response_format={"type": "json_object"},
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to translate report into Telugu ({type(exc).__name__}).",
+        ) from exc
+
+    raw_content = completion.choices[0].message.content or ""
+    try:
+        parsed = _parse_json_response(raw_content)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Translation model returned invalid JSON. Please try again.",
+        ) from exc
+
+    _log_langfuse_generation(
+        name="medexplain-translate-te",
+        model=model,
+        input_payload={
+            "summary_count": len(payload_to_translate["summary"]),
+            "param_count": len(payload_to_translate["parameters"]),
+        },
+        output_payload={"target_language": "te"},
+        metadata={"pii_redacted": True},
+    )
+
+    return {
+        "target_language": "te",
+        "report_type": redact_pii(str(parsed.get("report_type") or request.report_type or "")),
+        "summary": [
+            redact_pii(str(b).strip())
+            for b in (parsed.get("summary") or [])
+            if str(b).strip()
+        ],
+        "parameters": [
+            {
+                "test_name": str(p.get("test_name") or ""),
+                "display_name": redact_pii(str(p.get("display_name") or p.get("test_name") or "")),
+                "simple_explanation": redact_pii(str(p.get("simple_explanation") or "")),
+                "glossary_tip": redact_pii(str(p.get("glossary_tip") or "")),
+            }
+            for p in (parsed.get("parameters") or [])
+            if isinstance(p, dict)
+        ],
+        "doctor_questions": [
+            redact_pii(str(q).strip())
+            for q in (parsed.get("doctor_questions") or [])
+            if str(q).strip()
+        ],
+        "trend_note": (
+            redact_pii(str(parsed.get("trend_note")).strip())
+            if parsed.get("trend_note")
+            else None
+        ),
+    }
+
+
 @app.post("/chat")
 def chat(
     request: ChatRequest,
@@ -699,18 +935,18 @@ def chat(
     if not question:
         raise HTTPException(status_code=400, detail="Please enter a question.")
 
+    caller = _get_optional_user(authorization)
+
     # Enforce report ownership whenever report_id is associated with a user account.
     if request.report_id:
         report_owner = db.get_report_owner(request.report_id) or get_report_index_owner(
             request.report_id
         )
-        if report_owner:
-            caller = _get_optional_user(authorization)
-            if not caller or caller["id"] != report_owner:
-                raise HTTPException(
-                    status_code=403,
-                    detail="You do not have permission to query this report.",
-                )
+        if report_owner and (not caller or caller["id"] != report_owner):
+            raise HTTPException(
+                status_code=403,
+                detail="You do not have permission to query this report.",
+            )
 
     language = "te" if (request.language or "").strip().lower() == "te" else "en"
     redacted_question = redact_pii(question)
@@ -720,8 +956,11 @@ def chat(
             redacted_question, report_id=request.report_id, top_k=3
         )
     except Exception as exc:
-        logger.warning("RAG retrieval skipped: %s", type(exc).__name__)
+        logger.warning("RAG embedding retrieval skipped (%s); using glossary fallback.", type(exc).__name__)
         contexts = []
+
+    if not contexts:
+        contexts = retrieve_glossary_fallback(redacted_question, top_k=3)
 
     sources: list[str] = []
     context_blocks: list[str] = []
@@ -731,10 +970,34 @@ def chat(
             sources.append(label)
         context_blocks.append(f"[Source: {label}]\n{item.get('text', '')}")
 
+    # Ground the answer in the saved report parameters even if FAISS was cleared on restart.
+    saved_report = None
+    if request.report_id and caller:
+        saved_report = db.get_report(caller["id"], request.report_id)
+    if saved_report and saved_report.get("parameters"):
+        param_lines = "\n".join(
+            f"- {p.get('test_name')}: {p.get('value')} {p.get('unit')} (Lab range: {p.get('ref_range') or 'N/A'}, Status: {p.get('status')})"
+            for p in saved_report["parameters"][:25]
+        )
+        if "Saved Report Parameters" not in sources:
+            sources.append("Saved Report Parameters")
+        context_blocks.append(f"[Source: Saved Report Parameters]\n{redact_pii(param_lines)}")
+    elif request.report_context and request.report_context.strip():
+        if "Current Report Context" not in sources:
+            sources.append("Current Report Context")
+        context_blocks.append(
+            f"[Source: Current Report Context]\n{redact_pii(request.report_context.strip()[:2500])}"
+        )
+
     context_text = (
         "\n\n".join(context_blocks)
         if context_blocks
-        else "No matching context chunks were retrieved. Give a general, cautious educational answer and advise consulting a doctor."
+        else (
+            "No specific report parameters were extracted for this file yet. "
+            "Provide a helpful, calm general medical-education answer based on established "
+            "health knowledge, clearly note that no values from the uploaded file were available, "
+            "and remind the user they can upload a clearer image/PDF or add parameters manually."
+        )
     )
 
     system_prompt = CHAT_SYSTEM_PROMPT_TE if language == "te" else CHAT_SYSTEM_PROMPT_EN

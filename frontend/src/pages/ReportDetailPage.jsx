@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import DoctorPrepCard from '../components/DoctorPrepCard.jsx'
+import DoctorPrepCard, {
+  buildDoctorQuestions,
+} from '../components/DoctorPrepCard.jsx'
 import GlossaryModal from '../components/GlossaryModal.jsx'
 import StatusPill from '../components/StatusPill.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { API_URL, formatDisplayValue } from '../utils/formatters.js'
+import { getText } from '../utils/i18n.js'
 
 export default function ReportDetailPage() {
   const { id } = useParams()
@@ -14,12 +17,25 @@ export default function ReportDetailPage() {
     trendNote,
     profileRevision,
     getReportById,
+    updateReportInState,
     historyLoading,
   } = useAuth()
 
   const report = getReportById(id)
+  const t = getText(language)
 
   const [selectedParam, setSelectedParam] = useState(null)
+
+  // Telugu translation cache for the current report
+  const [teluguData, setTeluguData] = useState(null)
+  const [translating, setTranslating] = useState(false)
+  const [translateError, setTranslateError] = useState('')
+
+  // Manual parameter editing / verification state
+  const [isEditingParams, setIsEditingParams] = useState(false)
+  const [draftParams, setDraftParams] = useState([])
+  const [savingParams, setSavingParams] = useState(false)
+  const [editError, setEditError] = useState('')
 
   // TTS state
   const [isSpeaking, setIsSpeaking] = useState(false)
@@ -42,9 +58,22 @@ export default function ReportDetailPage() {
   const audioChunksRef = useRef([])
   const chatEndRef = useRef(null)
 
+  const parameterDisplayMap = useMemo(() => {
+    const map = {}
+    for (const item of teluguData?.parameters || []) {
+      if (item?.test_name) map[item.test_name] = item
+    }
+    return map
+  }, [teluguData])
+
   // Reset report-scoped transient UI whenever route id or active profile changes
   useEffect(() => {
     setSelectedParam(null)
+    setTeluguData(null)
+    setTranslateError('')
+    setIsEditingParams(false)
+    setDraftParams([])
+    setEditError('')
     setChatHistory([])
     setChatError('')
     setSpeakError('')
@@ -55,6 +84,64 @@ export default function ReportDetailPage() {
       return ''
     })
   }, [id, profileRevision])
+
+  // Clear old TTS audio when switching languages so audio always matches visible language
+  useEffect(() => {
+    setSpeakError('')
+    setAudioUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev)
+      return ''
+    })
+  }, [language])
+
+  // Auto-translate report content into actual Telugu when Telugu mode is toggled on
+  useEffect(() => {
+    if (language !== 'te' || !report || teluguData || translating) return
+    let cancelled = false
+
+    const fetchTeluguTranslation = async () => {
+      setTranslating(true)
+      setTranslateError('')
+      try {
+        const defaultQuestions = buildDoctorQuestions(report.parameters || [])
+        const response = await fetch(`${API_URL}/translate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            target_language: 'te',
+            report_type: report.report_type || 'General Lab Report',
+            summary: report.summary || [],
+            parameters: report.parameters || [],
+            doctor_questions: defaultQuestions,
+            trend_note: trendNote || null,
+          }),
+        })
+        const payload = await response.json().catch(() => null)
+        if (!response.ok) {
+          throw new Error(
+            payload?.detail || `Translation failed (${response.status}).`
+          )
+        }
+        if (!cancelled) {
+          setTeluguData(payload)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setTranslateError(
+            err.message ||
+              'Could not translate this report into Telugu right now.'
+          )
+        }
+      } finally {
+        if (!cancelled) setTranslating(false)
+      }
+    }
+
+    fetchTeluguTranslation()
+    return () => {
+      cancelled = true
+    }
+  }, [language, report, teluguData, translating, trendNote])
 
   useEffect(() => {
     return () => {
@@ -90,8 +177,124 @@ export default function ReportDetailPage() {
   }
 
   const parameters = report.parameters || []
-  const summary = report.summary || []
+  const rawSummary = report.summary || []
+  const displaySummary =
+    language === 'te' && Array.isArray(teluguData?.summary) && teluguData.summary.length > 0
+      ? teluguData.summary
+      : rawSummary
+  const displayReportType =
+    language === 'te' && teluguData?.report_type
+      ? teluguData.report_type
+      : report.report_type || 'General Lab Report'
   const prescriptionCodes = report.prescription_codes || []
+
+  const buildReportContextSnippet = () => {
+    const lines = [`Report Type: ${report.report_type || 'General Lab Report'}`]
+    if (report.report_date) lines.push(`Date: ${report.report_date}`)
+    if (parameters.length > 0) {
+      lines.push('Parameters:')
+      for (const p of parameters.slice(0, 25)) {
+        lines.push(
+          `- ${p.test_name}: ${p.value} ${p.unit || ''} (Range: ${p.ref_range || 'N/A'}, Status: ${p.status})`
+        )
+      }
+    } else {
+      lines.push('No numeric lab values were extracted from this uploaded file yet.')
+    }
+    return lines.join('\n')
+  }
+
+  const handleStartEditing = () => {
+    setEditError('')
+    setDraftParams(
+      parameters.length > 0
+        ? parameters.map((p) => ({ ...p }))
+        : [
+            {
+              test_name: '',
+              value: '',
+              unit: '',
+              ref_range: '',
+              status: 'Needs Verification',
+              simple_explanation: '',
+              glossary_tip: '',
+            },
+          ]
+    )
+    setIsEditingParams(true)
+  }
+
+  const handleDraftChange = (index, field, value) => {
+    setDraftParams((prev) =>
+      prev.map((row, i) => (i === index ? { ...row, [field]: value } : row))
+    )
+  }
+
+  const handleAddDraftRow = () => {
+    setDraftParams((prev) => [
+      ...prev,
+      {
+        test_name: '',
+        value: '',
+        unit: '',
+        ref_range: '',
+        status: 'Needs Verification',
+        simple_explanation: '',
+        glossary_tip: '',
+      },
+    ])
+  }
+
+  const handleRemoveDraftRow = (index) => {
+    setDraftParams((prev) => prev.filter((_, i) => i !== index))
+  }
+
+  const handleSaveParameters = async () => {
+    const nonEmpty = draftParams.filter((row) => (row.test_name || '').trim())
+    setSavingParams(true)
+    setEditError('')
+
+    try {
+      const canPatchSaved = Boolean(token && report.saved && report.report_id)
+      const url = canPatchSaved
+        ? `${API_URL}/reports/${report.report_id}`
+        : `${API_URL}/verify-parameters`
+      const method = canPatchSaved ? 'PATCH' : 'POST'
+      const headers = { 'Content-Type': 'application/json' }
+      if (canPatchSaved) headers.Authorization = `Bearer ${token}`
+
+      const response = await fetch(url, {
+        method,
+        headers,
+        body: JSON.stringify({
+          parameters: nonEmpty,
+          report_type: report.report_type,
+          report_date: report.report_date,
+        }),
+      })
+      const payload = await response.json().catch(() => null)
+      if (!response.ok) {
+        throw new Error(
+          payload?.detail || `Verification failed (${response.status}).`
+        )
+      }
+
+      const updatedReport = canPatchSaved
+        ? payload
+        : {
+            ...report,
+            parameters: payload.parameters || [],
+            manually_verified: true,
+          }
+      updateReportInState(id, updatedReport)
+      setTeluguData(null) // Refresh Telugu translation if user switches/stays in TE
+      setIsEditingParams(false)
+    } catch (err) {
+      setEditError(err.message || 'Could not verify parameters.')
+    } finally {
+      setSavingParams(false)
+    }
+  }
 
   const handleExportPdf = async () => {
     setExportingPdf(true)
@@ -128,7 +331,11 @@ export default function ReportDetailPage() {
   }
 
   const handleReadAloud = async () => {
-    const summaryText = summary.join(' ').trim()
+    if (language === 'te' && (!teluguData?.summary?.length || translating)) {
+      setSpeakError(translateError || t.translateWaitHint)
+      return
+    }
+    const summaryText = displaySummary.join(' ').trim()
     if (!summaryText) return
 
     setIsSpeaking(true)
@@ -183,6 +390,7 @@ export default function ReportDetailPage() {
           question: trimmed,
           language,
           history: chatHistory.map(({ role, content }) => ({ role, content })),
+          report_context: buildReportContextSnippet(),
         }),
       })
       const payload = await response.json().catch(() => null)
@@ -272,32 +480,61 @@ export default function ReportDetailPage() {
 
   return (
     <main className="flex-1 mx-auto w-full max-w-5xl px-4 sm:px-6 py-8 space-y-6">
-      <Link
-        to="/dashboard"
-        className="inline-flex items-center gap-1.5 text-sm font-medium text-teal-700 hover:text-teal-900"
-      >
-        &larr; Back to Dashboard
-      </Link>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Link
+          to="/dashboard"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-teal-700 hover:text-teal-900"
+        >
+          &larr; {t.backToDashboard}
+        </Link>
+
+        {language === 'te' && translating && (
+          <span className="inline-flex items-center gap-2 rounded-full bg-teal-50 border border-teal-200 px-3 py-1 text-xs font-semibold text-teal-800">
+            <span className="h-3 w-3 rounded-full border-2 border-teal-300 border-t-teal-700 animate-spin" />
+            {t.translating}
+          </span>
+        )}
+      </div>
+
+      {language === 'te' && translateError && (
+        <div
+          role="alert"
+          className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-900"
+        >
+          {translateError}
+        </div>
+      )}
 
       {/* Report Overview Header */}
       <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-teal-700">
-              Report Detail
+              {t.reportDetail}
             </span>
             {report.pii_redacted && (
-              <span className="rounded-full bg-teal-50 border border-teal-200 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800">
-                PII Redacted
+              <span className="whitespace-nowrap rounded-full bg-teal-50 border border-teal-200 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800">
+                {t.piiRedacted}
+              </span>
+            )}
+            {report.ocr_used && (
+              <span className="whitespace-nowrap rounded-full bg-cyan-50 border border-cyan-200 px-2.5 py-0.5 text-[11px] font-semibold text-cyan-800">
+                {t.ocrExtracted}
+              </span>
+            )}
+            {report.manually_verified && (
+              <span className="whitespace-nowrap rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                {t.manuallyVerified}
               </span>
             )}
           </div>
           <h1 className="mt-1 text-2xl sm:text-3xl font-bold text-slate-900">
-            {report.report_type || 'General Lab Report'}
+            {displayReportType}
           </h1>
           <p className="mt-0.5 text-xs text-slate-500">
-            Report Date: {report.report_date || 'Not specified'}
-            {report.saved ? ' · Saved to history' : ' · Temporary session view'}
+            {t.reportDate}: {report.report_date || t.notSpecified}
+            {' · '}
+            {report.saved ? t.savedToHistory : t.tempSession}
           </p>
         </div>
 
@@ -308,7 +545,7 @@ export default function ReportDetailPage() {
             disabled={exportingPdf}
             className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer"
           >
-            {exportingPdf ? 'Generating PDF...' : 'Download Summary PDF'}
+            {exportingPdf ? t.generatingPdf : t.downloadPdf}
           </button>
           {exportError && (
             <p className="text-xs text-rose-700">{exportError}</p>
@@ -316,41 +553,44 @@ export default function ReportDetailPage() {
         </div>
       </section>
 
-      {/* Extraction Note (Images / Scanned PDFs) */}
+      {/* Extraction / OCR Note */}
       {report.extraction_note && (
         <div className="rounded-2xl bg-amber-50 border border-amber-200 px-5 py-4 text-sm text-amber-900">
-          <p className="font-semibold">Note on File Extraction</p>
+          <p className="font-semibold">{t.extractionNoteTitle}</p>
           <p className="mt-1">{report.extraction_note}</p>
         </div>
       )}
 
       {/* Pre-Visit Doctor Prep Card Preview */}
-      <DoctorPrepCard parameters={parameters} trendNote={trendNote} />
+      <DoctorPrepCard
+        parameters={parameters}
+        trendNote={trendNote}
+        language={language}
+        translatedQuestions={teluguData?.doctor_questions}
+        translatedTrendNote={teluguData?.trend_note}
+        parameterDisplayMap={parameterDisplayMap}
+      />
 
       {/* Simple Summary + Read Aloud */}
-      {summary.length > 0 && (
+      {displaySummary.length > 0 && (
         <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-bold text-slate-900">
-              Simple Summary
+              {t.simpleSummary}
             </h2>
             <button
               type="button"
               onClick={handleReadAloud}
-              disabled={isSpeaking}
+              disabled={isSpeaking || (language === 'te' && translating)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-60 transition-colors cursor-pointer"
             >
               <span aria-hidden="true">🔊</span>
-              {isSpeaking
-                ? 'Generating audio...'
-                : language === 'te'
-                  ? 'Read Aloud (తెలుగు)'
-                  : 'Read Aloud'}
+              {isSpeaking ? t.generatingAudio : t.readAloud}
             </button>
           </div>
 
           <ul className="mt-3 space-y-2.5">
-            {summary.map((bullet, idx) => (
+            {displaySummary.map((bullet, idx) => (
               <li
                 key={idx}
                 className="flex items-start gap-2.5 text-sm leading-relaxed text-slate-700"
@@ -375,26 +615,128 @@ export default function ReportDetailPage() {
         </section>
       )}
 
-      {/* Parameters Table */}
-      {parameters.length > 0 && (
-        <section className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+      {/* Test Parameters Table + Manual Edit / Verification */}
+      <section className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
             <h2 className="text-base font-bold text-slate-900">
-              Test Parameters
+              {t.testParameters}
             </h2>
-            <p className="text-xs text-slate-500">
-              Click any test name to open a plain-language glossary card
-            </p>
+            <p className="text-xs text-slate-500">{t.clickGlossaryHint}</p>
           </div>
 
+          {!isEditingParams ? (
+            <button
+              type="button"
+              onClick={handleStartEditing}
+              className="rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+            >
+              {t.editVerify}
+            </button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleAddDraftRow}
+                className="rounded-xl border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 cursor-pointer"
+              >
+                {t.addRow}
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveParameters}
+                disabled={savingParams}
+                className="rounded-xl bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-60 cursor-pointer"
+              >
+                {savingParams ? t.savingVerify : t.saveVerify}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsEditingParams(false)
+                  setEditError('')
+                }}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                {t.cancel}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {editError && (
+          <div className="mx-6 mt-4 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-800">
+            {editError}
+          </div>
+        )}
+
+        {isEditingParams ? (
+          <div className="p-6 space-y-3 overflow-x-auto">
+            {draftParams.map((row, idx) => (
+              <div
+                key={idx}
+                className="grid gap-2 sm:grid-cols-12 items-center bg-slate-50 p-3 rounded-xl border border-slate-200"
+              >
+                <input
+                  type="text"
+                  value={row.test_name || ''}
+                  onChange={(e) =>
+                    handleDraftChange(idx, 'test_name', e.target.value)
+                  }
+                  placeholder="Test name (e.g. Hemoglobin)"
+                  className="sm:col-span-4 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="text"
+                  value={row.value || ''}
+                  onChange={(e) =>
+                    handleDraftChange(idx, 'value', e.target.value)
+                  }
+                  placeholder="Value"
+                  className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="text"
+                  value={row.unit || ''}
+                  onChange={(e) =>
+                    handleDraftChange(idx, 'unit', e.target.value)
+                  }
+                  placeholder="Unit"
+                  className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="text"
+                  value={row.ref_range || ''}
+                  onChange={(e) =>
+                    handleDraftChange(idx, 'ref_range', e.target.value)
+                  }
+                  placeholder="Lab range (13.0 - 17.0)"
+                  className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleRemoveDraftRow(idx)}
+                  aria-label="Remove parameter row"
+                  className="sm:col-span-1 rounded-lg border border-rose-200 bg-white px-2 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : parameters.length === 0 ? (
+          <div className="px-6 py-8 text-sm text-slate-600">
+            {t.noParamsYet}
+          </div>
+        ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-600">
-                  <th className="px-6 py-3">Test Parameter</th>
-                  <th className="px-6 py-3">Value</th>
-                  <th className="px-6 py-3">Lab Range</th>
-                  <th className="px-6 py-3">Status</th>
+                  <th className="px-6 py-3">{t.colParam}</th>
+                  <th className="px-6 py-3">{t.colValue}</th>
+                  <th className="px-6 py-3">{t.colRange}</th>
+                  <th className="px-6 py-3">{t.colStatus}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -409,36 +751,36 @@ export default function ReportDetailPage() {
                         onClick={() => setSelectedParam(param)}
                         className="text-left text-teal-700 hover:text-teal-900 hover:underline decoration-teal-400 underline-offset-2 focus:outline-none focus:ring-2 focus:ring-teal-500 rounded cursor-pointer"
                       >
-                        {param.test_name}
+                        {language === 'te' &&
+                        parameterDisplayMap[param.test_name]?.display_name
+                          ? parameterDisplayMap[param.test_name].display_name
+                          : param.test_name}
                       </button>
                     </td>
                     <td className="px-6 py-3.5 text-slate-800 whitespace-nowrap font-medium">
                       {formatDisplayValue(param.value, param.unit)}
                     </td>
                     <td className="px-6 py-3.5 text-slate-600 whitespace-nowrap">
-                      {param.ref_range || 'Not stated'}
+                      {param.ref_range || t.notStated}
                     </td>
                     <td className="px-6 py-3.5 whitespace-nowrap">
-                      <StatusPill status={param.status} />
+                      <StatusPill status={param.status} language={language} />
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </section>
-      )}
+        )}
+      </section>
 
       {/* Prescription Shorthand Decoder */}
       {prescriptionCodes.length > 0 && (
         <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-6">
           <h2 className="text-base font-bold text-slate-900">
-            Prescription Shorthand Decoder
+            {t.rxDecoderTitle}
           </h2>
-          <p className="mt-1 text-xs text-slate-500">
-            Educational reference only — never change dosing without consulting
-            your doctor or pharmacist.
-          </p>
+          <p className="mt-1 text-xs text-slate-500">{t.rxDecoderNote}</p>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {prescriptionCodes.map((item) => (
               <div
@@ -465,17 +807,14 @@ export default function ReportDetailPage() {
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900">
-              Ask MedExplain Chatbot
+              {t.chatbotTitle}
             </h2>
             <p className="text-xs text-slate-500">
-              Answers grounded in trusted medical definitions and your redacted
-              report ({language === 'te' ? 'తెలుగు' : 'English'})
+              {t.chatbotSubtitle} ({language === 'te' ? 'తెలుగు' : 'English'})
             </p>
           </div>
           <span className="text-xs font-medium text-slate-500">
-            {report.rag_indexed
-              ? 'Report indexed with FAISS'
-              : 'Medical glossary active'}
+            {report.rag_indexed ? t.faissActive : t.glossaryFallbackActive}
           </span>
         </div>
 
@@ -483,9 +822,7 @@ export default function ReportDetailPage() {
           <div className="max-h-80 overflow-y-auto space-y-3 rounded-xl bg-slate-50 border border-slate-200 p-4">
             {chatHistory.length === 0 ? (
               <p className="text-sm text-slate-500 text-center py-6">
-                {language === 'te'
-                  ? 'మీ రిపోర్ట్ గురించి ఏదైనా ప్రశ్న అడగండి (ఉదా: "హీమోగ్లోబిన్ అంటే ఏమిటి?")'
-                  : 'Ask a follow-up question about your report (e.g., "What does Hemoglobin measure?").'}
+                {t.chatbotEmpty}
               </p>
             ) : (
               chatHistory.map((msg, idx) => (
@@ -525,9 +862,7 @@ export default function ReportDetailPage() {
             {chatLoading && (
               <div className="flex justify-start">
                 <div className="rounded-2xl bg-white border border-slate-200 px-4 py-2.5 text-sm text-slate-500">
-                  {language === 'te'
-                    ? 'సమాధానం సిద్ధం అవుతోంది...'
-                    : 'Thinking...'}
+                  {t.thinking}
                 </div>
               </div>
             )}
@@ -565,11 +900,7 @@ export default function ReportDetailPage() {
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               placeholder={
-                isTranscribing
-                  ? 'Transcribing voice...'
-                  : language === 'te'
-                    ? 'మీ ప్రశ్నను ఇక్కడ టైప్ చేయండి...'
-                    : 'Type your question about this report...'
+                isTranscribing ? t.transcribing : t.chatbotPlaceholder
               }
               disabled={isTranscribing}
               className="flex-1 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20 disabled:bg-slate-50"
@@ -580,7 +911,7 @@ export default function ReportDetailPage() {
               disabled={!question.trim() || chatLoading || isTranscribing}
               className="shrink-0 rounded-xl bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
-              Send
+              {t.send}
             </button>
           </form>
         </div>
@@ -588,6 +919,10 @@ export default function ReportDetailPage() {
 
       <GlossaryModal
         parameter={selectedParam}
+        language={language}
+        translatedParam={
+          selectedParam ? parameterDisplayMap[selectedParam.test_name] : null
+        }
         onClose={() => setSelectedParam(null)}
       />
     </main>

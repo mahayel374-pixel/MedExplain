@@ -374,6 +374,34 @@ def get_report_owner(report_id: str) -> Optional[str]:
     return str(doc["user_id"]) if doc and doc.get("user_id") else None
 
 
+def update_report(
+    user_id: str,
+    report_id: str,
+    updates: dict[str, Any],
+) -> Optional[dict[str, Any]]:
+    """Update editable fields of a saved report owned by user_id."""
+    allowed = {"report_type", "report_date", "parameters", "summary", "manually_verified"}
+    clean_updates = {k: v for k, v in updates.items() if k in allowed}
+    clean_updates["updated_at"] = _now_iso()
+
+    db = _get_db()
+    if db is not None:
+        res = db["reports"].update_one(
+            {"report_id": report_id, "user_id": user_id},
+            {"$set": clean_updates},
+        )
+        if res.matched_count == 0:
+            return None
+        doc = db["reports"].find_one({"report_id": report_id, "user_id": user_id})
+        return _strip_mongo_id(doc) if doc else None
+
+    doc = _mem_reports.get(report_id)
+    if not doc or doc["user_id"] != user_id:
+        return None
+    doc.update(clean_updates)
+    return _strip_mongo_id(doc)
+
+
 def delete_report(user_id: str, report_id: str) -> bool:
     db = _get_db()
     if db is not None:

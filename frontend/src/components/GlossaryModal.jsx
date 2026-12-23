@@ -1,8 +1,14 @@
 import { useEffect } from 'react'
 import { formatDisplayValue } from '../utils/formatters.js'
+import { getText } from '../utils/i18n.js'
 import StatusPill from './StatusPill.jsx'
 
-export default function GlossaryModal({ parameter, onClose }) {
+export default function GlossaryModal({
+  parameter,
+  language = 'en',
+  translatedParam = null,
+  onClose,
+}) {
   useEffect(() => {
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') onClose()
@@ -12,6 +18,20 @@ export default function GlossaryModal({ parameter, onClose }) {
   }, [onClose])
 
   if (!parameter) return null
+  const t = getText(language)
+
+  const displayName =
+    language === 'te' && translatedParam?.display_name
+      ? translatedParam.display_name
+      : parameter.test_name
+  const explanation =
+    language === 'te' && translatedParam?.simple_explanation
+      ? translatedParam.simple_explanation
+      : parameter.simple_explanation
+  const tip =
+    language === 'te' && translatedParam?.glossary_tip
+      ? translatedParam.glossary_tip
+      : parameter.glossary_tip
 
   return (
     <div
@@ -28,13 +48,13 @@ export default function GlossaryModal({ parameter, onClose }) {
         <div className="px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">
-              Glossary Card
+              {t.glossaryTitle}
             </p>
             <h4
               id="glossary-modal-title"
               className="mt-0.5 text-lg font-bold text-slate-900"
             >
-              {parameter.test_name}
+              {displayName}
             </h4>
           </div>
           <button
@@ -62,45 +82,40 @@ export default function GlossaryModal({ parameter, onClose }) {
         <div className="p-6 space-y-4">
           <div className="flex flex-wrap items-center gap-3 rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-sm">
             <div>
-              <span className="text-slate-500">Value: </span>
+              <span className="text-slate-500">{t.colValue}: </span>
               <span className="font-semibold text-slate-900">
                 {formatDisplayValue(parameter.value, parameter.unit)}
               </span>
             </div>
             <span className="text-slate-300">|</span>
             <div>
-              <span className="text-slate-500">Lab Range: </span>
+              <span className="text-slate-500">{t.colRange}: </span>
               <span className="font-medium text-slate-800">
-                {parameter.ref_range || 'Not stated'}
+                {parameter.ref_range || t.notStated}
               </span>
             </div>
             <span className="ml-auto">
-              <StatusPill status={parameter.status} />
+              <StatusPill status={parameter.status} language={language} />
             </span>
           </div>
 
           <div>
             <h5 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              In Simple Terms
+              {t.inSimpleTerms}
             </h5>
             <p className="mt-1.5 text-sm leading-relaxed text-slate-800">
-              {parameter.simple_explanation}
+              {explanation}
             </p>
           </div>
 
           <div className="rounded-xl bg-teal-50 border border-teal-200 p-4">
             <h5 className="text-xs font-semibold uppercase tracking-wider text-teal-800">
-              Glossary Tip
+              {t.glossaryTip}
             </h5>
-            <p className="mt-1 text-sm leading-relaxed text-teal-900">
-              {parameter.glossary_tip}
-            </p>
+            <p className="mt-1 text-sm leading-relaxed text-teal-900">{tip}</p>
           </div>
 
-          <p className="text-xs text-slate-500">
-            Educational note only — discuss this result with a qualified
-            healthcare professional.
-          </p>
+          <p className="text-xs text-slate-500">{t.glossaryDisclaimer}</p>
         </div>
       </div>
     </div>

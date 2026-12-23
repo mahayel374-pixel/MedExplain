@@ -1,4 +1,5 @@
 import os
+import re
 from typing import Any, Optional
 
 import faiss
@@ -221,6 +222,38 @@ def get_report_index_owner(report_id: str) -> Optional[str]:
         return None
     owner = store.get("owner_id")
     return str(owner) if owner else None
+
+
+def retrieve_glossary_fallback(query: str, top_k: int = 3) -> list[dict[str, Any]]:
+    """Lightweight keyword fallback against the curated KB when embeddings are unavailable."""
+    tokens = {
+        tok
+        for tok in re.findall(r"[a-z0-9]+", (query or "").lower())
+        if len(tok) >= 2
+    }
+    if not tokens or top_k <= 0:
+        return []
+
+    scored: list[dict[str, Any]] = []
+    for entry in MEDICAL_KNOWLEDGE_BASE:
+        haystack = f"{entry['source']} {entry['text']}".lower()
+        hay_tokens = set(re.findall(r"[a-z0-9]+", haystack))
+        overlap = len(tokens & hay_tokens)
+        # Small boost when a term appears directly inside the source label
+        source_tokens = set(re.findall(r"[a-z0-9]+", entry["source"].lower()))
+        source_hits = len(tokens & source_tokens)
+        total = overlap + source_hits * 2
+        if total > 0:
+            scored.append(
+                {
+                    "text": entry["text"],
+                    "source": entry["source"],
+                    "score": float(total),
+                }
+            )
+
+    scored.sort(key=lambda item: item["score"], reverse=True)
+    return scored[:top_k]
 
 
 def remove_report_index(report_id: str) -> bool:
