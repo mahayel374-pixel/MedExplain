@@ -6,7 +6,7 @@ import uuid
 from typing import Any, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from groq import Groq
@@ -14,7 +14,9 @@ from gtts import gTTS
 from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import BaseModel, Field
 
-from analyzer import extract_report_text, verify_parameter_status
+from analyzer import _to_float, extract_report_text, verify_parameter_status
+import db
+from pdf_export import build_summary_pdf
 from pii import redact_pii
 from prescription import decode_prescription_shorthand
 from rag import index_report, retrieve_context
@@ -92,6 +94,22 @@ app.add_middleware(
 Instrumentator().instrument(app).expose(app, endpoint="/metrics")
 
 
+class RegisterRequest(BaseModel):
+    email: str
+    password: str
+    name: str
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class CreateProfileRequest(BaseModel):
+    name: str
+    relation: str = "Family"
+
+
 class ChatRequest(BaseModel):
     report_id: Optional[str] = None
     question: str
@@ -102,6 +120,47 @@ class ChatRequest(BaseModel):
 class SpeakRequest(BaseModel):
     text: str
     language: str = "en"
+
+
+class ExportPdfRequest(BaseModel):
+    report: Optional[dict[str, Any]] = None
+    doctor_questions: Optional[list[str]] = None
+    trend_note: Optional[str] = None
+    # Allow sending flat report JSON fields directly as a convenience
+    report_type: Optional[str] = None
+    report_date: Optional[str] = None
+    parameters: Optional[list[dict[str, Any]]] = None
+    prescription_codes: Optional[list[dict[str, Any]]] = None
+    summary: Optional[list[str]] = None
+
+
+def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+        return parts[1].strip()
+    return None
+
+
+def _get_optional_user(authorization: Optional[str]) -> Optional[dict[str, Any]]:
+    token = _extract_bearer_token(authorization)
+    if not token:
+        return None
+    payload = db.decode_access_token(token)
+    if not payload:
+        return None
+    return db.get_user_by_id(str(payload["sub"]))
+
+
+def _require_user(authorization: Optional[str]) -> dict[str, Any]:
+    user = _get_optional_user(authorization)
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required. Please log in to continue.",
+        )
+    return user
 
 
 def _get_groq_client() -> Groq:
@@ -244,13 +303,97 @@ def health_check():
     return {"status": "ok"}
 
 
+# ---------------------------------------------------------------------------
+# Auth & Family Sub-Profiles
+# ---------------------------------------------------------------------------
+
+
+@app.post("/auth/register")
+def register(request: RegisterRequest):
+    email = (request.email or "").strip().lower()
+    password = request.password or ""
+    name = (request.name or "").strip()
+
+    if not name:
+        raise HTTPException(status_code=400, detail="Please enter your name.")
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    if len(password) < 6:
+        raise HTTPException(
+            status_code=400, detail="Password must be at least 6 characters long."
+        )
+
+    try:
+        user, default_profile = db.create_user(email=email, password=password, name=name)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    token = db.create_access_token(user_id=user["id"], email=user["email"])
+    return {"token": token, "user": user, "profiles": [default_profile]}
+
+
+@app.post("/auth/login")
+def login(request: LoginRequest):
+    email = (request.email or "").strip().lower()
+    password = request.password or ""
+
+    user = db.authenticate_user(email=email, password=password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+
+    token = db.create_access_token(user_id=user["id"], email=user["email"])
+    profiles = db.list_profiles(user["id"])
+    return {"token": token, "user": user, "profiles": profiles}
+
+
+@app.get("/profiles")
+def get_profiles(authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    return {"profiles": db.list_profiles(user["id"])}
+
+
+@app.post("/profiles", status_code=201)
+def add_profile(
+    request: CreateProfileRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    name = (request.name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Profile name is required.")
+    profile = db.create_profile(user_id=user["id"], name=name, relation=request.relation)
+    return {"profile": profile}
+
+
+# ---------------------------------------------------------------------------
+# Upload, History & Historical Comparison
+# ---------------------------------------------------------------------------
+
+
 @app.post("/upload")
-async def upload_report(file: UploadFile = File(...)):
+async def upload_report(
+    file: UploadFile = File(...),
+    profile_id: Optional[str] = Form(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
     file_bytes = await file.read()
     if not file_bytes:
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
     if len(file_bytes) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File size exceeds the 10 MB limit.")
+
+    current_user = _get_optional_user(authorization)
+    resolved_profile_id: Optional[str] = None
+    if current_user:
+        if profile_id:
+            profile = db.get_profile_for_user(current_user["id"], profile_id)
+            if not profile:
+                raise HTTPException(status_code=404, detail="Selected profile not found.")
+            resolved_profile_id = profile["id"]
+        else:
+            profiles = db.list_profiles(current_user["id"])
+            if profiles:
+                resolved_profile_id = profiles[0]["id"]
 
     try:
         extraction = extract_report_text(
@@ -268,6 +411,7 @@ async def upload_report(file: UploadFile = File(...)):
     if not raw_text:
         return {
             "report_id": None,
+            "profile_id": resolved_profile_id,
             "report_type": "Image / Scanned Report" if source_type == "image" else "Scanned or Unreadable PDF",
             "report_date": None,
             "parameters": [],
@@ -281,9 +425,10 @@ async def upload_report(file: UploadFile = File(...)):
             "source_type": source_type,
             "pii_redacted": True,
             "rag_indexed": False,
+            "saved": False,
         }
 
-    # Always redact PII before indexing, decoding, or sending anything to the LLM.
+    # Always redact PII before indexing, decoding, saving, or sending anything to the LLM.
     redacted_text = redact_pii(raw_text)
     report_id = str(uuid.uuid4())
     prescription_codes = decode_prescription_shorthand(redacted_text)
@@ -309,8 +454,9 @@ async def upload_report(file: UploadFile = File(...)):
     else:
         report_date = None
 
-    return {
+    response_payload = {
         "report_id": report_id,
+        "profile_id": resolved_profile_id,
         "report_type": str(ai_result.get("report_type") or "General Lab Report").strip(),
         "report_date": report_date,
         "parameters": verified_parameters,
@@ -320,7 +466,147 @@ async def upload_report(file: UploadFile = File(...)):
         "source_type": source_type,
         "pii_redacted": True,
         "rag_indexed": rag_indexed,
+        "saved": False,
     }
+
+    if current_user and resolved_profile_id:
+        db.save_report(
+            user_id=current_user["id"],
+            profile_id=resolved_profile_id,
+            report_data=response_payload,
+        )
+        response_payload["saved"] = True
+
+    return response_payload
+
+
+@app.get("/reports/compare")
+def compare_reports(
+    profile_id: str = Query(...),
+    test_name: str = Query(...),
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    profile = db.get_profile_for_user(user["id"], profile_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Selected profile not found.")
+
+    target_name = re.sub(r"\s+", " ", test_name.strip().lower())
+    if not target_name:
+        raise HTTPException(status_code=400, detail="test_name is required.")
+
+    reports = db.list_reports(user_id=user["id"], profile_id=profile_id)
+    points: list[dict[str, Any]] = []
+    distinct_units: set[str] = set()
+    distinct_ranges: set[str] = set()
+
+    for report in reports:
+        date_label = report.get("report_date") or str(report.get("created_at", ""))[:10]
+        sort_key = str(report.get("report_date") or report.get("created_at") or "")
+        for param in report.get("parameters") or []:
+            pname = re.sub(r"\s+", " ", str(param.get("test_name", "")).strip().lower())
+            if pname != target_name:
+                continue
+            raw_val = str(param.get("value") or "").strip()
+            numeric_val = _to_float(raw_val)
+            unit = str(param.get("unit") or "").strip()
+            ref_range = str(param.get("ref_range") or "").strip()
+            if unit:
+                distinct_units.add(unit.lower())
+            if ref_range:
+                distinct_ranges.add(re.sub(r"\s+", "", ref_range.lower()))
+            points.append(
+                {
+                    "date": date_label,
+                    "value": numeric_val,
+                    "raw_value": raw_val,
+                    "unit": unit,
+                    "ref_range": ref_range,
+                    "status": param.get("status") or "Review",
+                    "report_id": report.get("report_id"),
+                    "_sort": sort_key,
+                }
+            )
+
+    points.sort(key=lambda item: item["_sort"])
+    for item in points:
+        item.pop("_sort", None)
+
+    units_differ = len(distinct_units) > 1
+    ranges_differ = len(distinct_ranges) > 1
+    notes: list[str] = []
+    if units_differ:
+        notes.append("Units differ across reports — compare values carefully.")
+    if ranges_differ:
+        notes.append("Lab reference ranges changed across reports.")
+
+    return {
+        "test_name": test_name.strip(),
+        "profile_id": profile_id,
+        "points": points,
+        "units_differ": units_differ,
+        "ranges_differ": ranges_differ,
+        "comparison_note": " ".join(notes) if notes else None,
+    }
+
+
+@app.get("/reports")
+def get_reports(
+    profile_id: Optional[str] = Query(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    if profile_id and not db.get_profile_for_user(user["id"], profile_id):
+        raise HTTPException(status_code=404, detail="Selected profile not found.")
+    return {"reports": db.list_reports(user_id=user["id"], profile_id=profile_id)}
+
+
+@app.delete("/reports/{report_id}")
+def remove_report(
+    report_id: str,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    deleted = db.delete_report(user_id=user["id"], report_id=report_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Report not found.")
+    return {"deleted": True, "report_id": report_id}
+
+
+# ---------------------------------------------------------------------------
+# PDF Summary Export
+# ---------------------------------------------------------------------------
+
+
+@app.post("/export-pdf")
+def export_pdf(request: ExportPdfRequest):
+    report_data = request.report
+    if report_data is None:
+        report_data = {
+            "report_type": request.report_type or "General Lab Report",
+            "report_date": request.report_date,
+            "parameters": request.parameters or [],
+            "prescription_codes": request.prescription_codes or [],
+            "summary": request.summary or [],
+        }
+
+    pdf_buffer = build_summary_pdf(
+        report=report_data,
+        doctor_questions=request.doctor_questions,
+        trend_note=request.trend_note,
+    )
+    return StreamingResponse(
+        pdf_buffer,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="MedExplain_Summary.pdf"'
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# RAG Chatbot, Whisper Voice Q&A, TTS
+# ---------------------------------------------------------------------------
 
 
 @app.post("/chat")

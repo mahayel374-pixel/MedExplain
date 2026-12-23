@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import AuthModal from './components/AuthModal.jsx'
+import TrendChart from './components/TrendChart.jsx'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
-
 const ACCEPTED_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png']
 
 const STATUS_STYLES = {
@@ -46,6 +47,29 @@ function App() {
   const [result, setResult] = useState(null)
   const [selectedParam, setSelectedParam] = useState(null)
 
+  // Auth, sub-profiles, and history state
+  const [token, setToken] = useState(() => localStorage.getItem('medexplain_token') || '')
+  const [user, setUser] = useState(() => {
+    try {
+      const saved = localStorage.getItem('medexplain_user')
+      return saved ? JSON.parse(saved) : null
+    } catch {
+      return null
+    }
+  })
+  const [profiles, setProfiles] = useState([])
+  const [activeProfileId, setActiveProfileId] = useState('')
+  const [showAuthModal, setShowAuthModal] = useState(false)
+  const [showAddProfile, setShowAddProfile] = useState(false)
+  const [newProfileName, setNewProfileName] = useState('')
+  const [profileError, setProfileError] = useState('')
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [savedReports, setSavedReports] = useState([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [trendNote, setTrendNote] = useState('')
+  const [exportingPdf, setExportingPdf] = useState(false)
+  const [exportError, setExportError] = useState('')
+
   // Multilingual & audio state
   const [language, setLanguage] = useState('en')
   const [isSpeaking, setIsSpeaking] = useState(false)
@@ -68,6 +92,8 @@ function App() {
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
         setSelectedParam(null)
+        setShowAuthModal(false)
+        setHistoryOpen(false)
       }
     }
     window.addEventListener('keydown', handleKeyDown)
@@ -85,6 +111,146 @@ function App() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [chatHistory, chatLoading])
+
+  const handleLogout = useCallback(() => {
+    setToken('')
+    setUser(null)
+    setProfiles([])
+    setActiveProfileId('')
+    setSavedReports([])
+    setHistoryOpen(false)
+    setTrendNote('')
+    localStorage.removeItem('medexplain_token')
+    localStorage.removeItem('medexplain_user')
+  }, [])
+
+  const fetchProfiles = useCallback(
+    async (authToken) => {
+      if (!authToken) return
+      try {
+        const res = await fetch(`${API_URL}/profiles`, {
+          headers: { Authorization: `Bearer ${authToken}` },
+        })
+        if (res.status === 401) {
+          handleLogout()
+          return
+        }
+        const data = await res.json().catch(() => null)
+        if (res.ok && Array.isArray(data?.profiles)) {
+          setProfiles(data.profiles)
+          setActiveProfileId((prev) =>
+            data.profiles.some((p) => p.id === prev)
+              ? prev
+              : data.profiles[0]?.id || ''
+          )
+        }
+      } catch {
+        // Non-blocking
+      }
+    },
+    [handleLogout]
+  )
+
+  const fetchReports = useCallback(async (authToken, profileId) => {
+    if (!authToken || !profileId) {
+      setSavedReports([])
+      return
+    }
+    setHistoryLoading(true)
+    try {
+      const params = new URLSearchParams({ profile_id: profileId })
+      const res = await fetch(`${API_URL}/reports?${params}`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      })
+      const data = await res.json().catch(() => null)
+      if (res.ok && Array.isArray(data?.reports)) {
+        setSavedReports(data.reports)
+      }
+    } catch {
+      // Non-blocking
+    } finally {
+      setHistoryLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (token) {
+      fetchProfiles(token)
+    }
+  }, [token, fetchProfiles])
+
+  useEffect(() => {
+    if (token && activeProfileId) {
+      fetchReports(token, activeProfileId)
+    } else {
+      setSavedReports([])
+    }
+  }, [token, activeProfileId, fetchReports])
+
+  const handleAuthSuccess = (payload) => {
+    setToken(payload.token)
+    setUser(payload.user)
+    localStorage.setItem('medexplain_token', payload.token)
+    localStorage.setItem('medexplain_user', JSON.stringify(payload.user))
+    const nextProfiles = payload.profiles || []
+    setProfiles(nextProfiles)
+    setActiveProfileId(nextProfiles[0]?.id || '')
+  }
+
+  const handleCreateProfile = async (event) => {
+    event.preventDefault()
+    const clean = newProfileName.trim()
+    if (!clean || !token) return
+    setProfileError('')
+    try {
+      const res = await fetch(`${API_URL}/profiles`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ name: clean, relation: 'Family' }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        throw new Error(data?.detail || 'Could not create profile.')
+      }
+      const created = data.profile
+      setProfiles((prev) => [...prev, created])
+      setActiveProfileId(created.id)
+      setNewProfileName('')
+      setShowAddProfile(false)
+    } catch (err) {
+      setProfileError(err.message || 'Could not create profile.')
+    }
+  }
+
+  const handleDeleteReport = async (reportId) => {
+    if (!token || !reportId) return
+    try {
+      const res = await fetch(`${API_URL}/reports/${reportId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (res.ok) {
+        setSavedReports((prev) => prev.filter((r) => r.report_id !== reportId))
+        if (result?.report_id === reportId) {
+          setResult(null)
+        }
+      }
+    } catch {
+      // Non-blocking
+    }
+  }
+
+  const handleViewSavedReport = (report) => {
+    setResult(report)
+    setChatHistory([])
+    setChatError('')
+    setSpeakError('')
+    setExportError('')
+    setHistoryOpen(false)
+  }
 
   const validateAndSelectFile = (file) => {
     if (!file) return
@@ -125,6 +291,7 @@ function App() {
     setChatHistory([])
     setChatError('')
     setSpeakError('')
+    setExportError('')
     if (audioUrl) {
       URL.revokeObjectURL(audioUrl)
       setAudioUrl('')
@@ -133,9 +300,14 @@ function App() {
     try {
       const formData = new FormData()
       formData.append('file', selectedFile)
+      if (activeProfileId) {
+        formData.append('profile_id', activeProfileId)
+      }
 
+      const headers = token ? { Authorization: `Bearer ${token}` } : {}
       const response = await fetch(`${API_URL}/upload`, {
         method: 'POST',
+        headers,
         body: formData,
       })
 
@@ -147,6 +319,9 @@ function App() {
       }
 
       setResult(payload)
+      if (payload?.saved && token && activeProfileId) {
+        fetchReports(token, activeProfileId)
+      }
     } catch (err) {
       setError(
         err.message ||
@@ -154,6 +329,39 @@ function App() {
       )
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleExportPdf = async () => {
+    if (!result) return
+    setExportingPdf(true)
+    setExportError('')
+    try {
+      const response = await fetch(`${API_URL}/export-pdf`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          report: result,
+          trend_note: trendNote || undefined,
+        }),
+      })
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null)
+        throw new Error(payload?.detail || `PDF export failed (${response.status}).`)
+      }
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'MedExplain_Summary.pdf'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      setExportError(err.message || 'Could not export PDF summary.')
+    } finally {
+      setExportingPdf(false)
     }
   }
 
@@ -302,6 +510,7 @@ function App() {
   const parameters = result?.parameters || []
   const summary = result?.summary || []
   const prescriptionCodes = result?.prescription_codes || []
+  const activeProfile = profiles.find((p) => p.id === activeProfileId)
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
@@ -331,7 +540,7 @@ function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             {/* Language Toggle */}
             <div
               role="group"
@@ -362,20 +571,121 @@ function App() {
               </button>
             </div>
 
-            <span className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-teal-50 border border-teal-200 px-3 py-1 text-xs font-medium text-teal-800">
-              <span className="h-1.5 w-1.5 rounded-full bg-teal-600" />
-              PII Auto-Redacted
-            </span>
+            {user ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(true)}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  History ({savedReports.length})
+                </button>
+                <span className="hidden sm:inline text-xs font-medium text-slate-600">
+                  {user.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 cursor-pointer"
+                >
+                  Log out
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowAuthModal(true)}
+                className="rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 transition-colors cursor-pointer"
+              >
+                Sign In / Register
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Family Sub-Profile Switcher when logged in */}
+        {user && (
+          <div className="border-t border-slate-100 bg-slate-50/70">
+            <div className="mx-auto max-w-5xl px-4 sm:px-6 py-2.5 flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 mr-1">
+                Profile:
+              </span>
+              {profiles.map((profile) => (
+                <button
+                  key={profile.id}
+                  type="button"
+                  onClick={() => setActiveProfileId(profile.id)}
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                    activeProfileId === profile.id
+                      ? 'border-teal-600 bg-teal-600 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-teal-300'
+                  }`}
+                >
+                  {profile.name}
+                </button>
+              ))}
+
+              {showAddProfile ? (
+                <form
+                  onSubmit={handleCreateProfile}
+                  className="inline-flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    value={newProfileName}
+                    onChange={(e) => setNewProfileName(e.target.value)}
+                    placeholder="e.g., Amma, Nanna"
+                    className="w-32 rounded-full border border-slate-300 bg-white px-3 py-1 text-xs focus:border-teal-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-full bg-teal-600 px-3 py-1 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddProfile(false)
+                      setNewProfileName('')
+                      setProfileError('')
+                    }}
+                    className="text-xs text-slate-500 hover:text-slate-800 px-1 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowAddProfile(true)}
+                  className="rounded-full border border-dashed border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-600 hover:border-teal-400 hover:text-teal-700 cursor-pointer"
+                >
+                  + Add Profile
+                </button>
+              )}
+
+              {profileError && (
+                <span className="text-xs text-rose-700 ml-2">{profileError}</span>
+              )}
+            </div>
+          </div>
+        )}
       </header>
 
       <main className="flex-1 mx-auto w-full max-w-5xl px-4 sm:px-6 py-8 space-y-6">
         {/* Upload Card */}
         <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-6">
-          <h2 className="text-base font-semibold text-slate-900">
-            Upload a Medical Report
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-slate-900">
+              Upload a Medical Report
+            </h2>
+            {user && activeProfile && (
+              <span className="text-xs font-medium text-teal-700">
+                Saving to profile: {activeProfile.name}
+              </span>
+            )}
+          </div>
           <p className="mt-1 text-sm text-slate-600">
             Supports digital PDFs (recommended) as well as JPG and PNG files.
             Personal identifiers are masked before AI analysis.
@@ -477,7 +787,7 @@ function App() {
         {/* Results Section */}
         {result && (
           <div className="space-y-6">
-            {/* Report Header */}
+            {/* Report Header + Download Summary PDF */}
             <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">
@@ -486,12 +796,24 @@ function App() {
                 <h2 className="mt-1 text-2xl font-bold text-slate-900">
                   {result.report_type || 'General Lab Report'}
                 </h2>
-              </div>
-              <div className="sm:text-right">
-                <p className="text-xs font-medium text-slate-500">Report Date</p>
-                <p className="text-sm font-semibold text-slate-800">
-                  {result.report_date || 'Not specified'}
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Report Date: {result.report_date || 'Not specified'}
+                  {result.saved ? ' · Saved to history' : ''}
                 </p>
+              </div>
+
+              <div className="flex flex-col sm:items-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleExportPdf}
+                  disabled={exportingPdf}
+                  className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {exportingPdf ? 'Generating PDF...' : 'Download Summary PDF'}
+                </button>
+                {exportError && (
+                  <p className="text-xs text-rose-700">{exportError}</p>
+                )}
               </div>
             </section>
 
@@ -765,7 +1087,111 @@ function App() {
             )}
           </div>
         )}
+
+        {/* Historical Trend Comparison Chart */}
+        {user && activeProfileId && savedReports.length > 0 && (
+          <TrendChart
+            apiUrl={API_URL}
+            token={token}
+            profileId={activeProfileId}
+            reports={savedReports}
+            onTrendNoteChange={setTrendNote}
+          />
+        )}
       </main>
+
+      {/* Report History Slide-Over Drawer */}
+      {historyOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Saved Report History"
+          onClick={() => setHistoryOpen(false)}
+          className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md h-full bg-white shadow-xl flex flex-col"
+          >
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Report History
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Profile: {activeProfile?.name || 'Self'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                aria-label="Close report history"
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-3">
+              {historyLoading ? (
+                <p className="text-sm text-slate-500 text-center py-8">
+                  Loading saved reports...
+                </p>
+              ) : savedReports.length === 0 ? (
+                <p className="text-sm text-slate-500 text-center py-8">
+                  No saved reports yet for this profile.
+                </p>
+              ) : (
+                savedReports.map((report) => (
+                  <div
+                    key={report.report_id}
+                    className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900">
+                          {report.report_type || 'General Lab Report'}
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          {report.report_date ||
+                            String(report.created_at || '').slice(0, 10) ||
+                            'Date unknown'}{' '}
+                          &middot; {(report.parameters || []).length} parameters
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleViewSavedReport(report)}
+                        className="rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer"
+                      >
+                        View
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteReport(report.report_id)}
+                        className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Auth Modal */}
+      {showAuthModal && (
+        <AuthModal
+          apiUrl={API_URL}
+          onClose={() => setShowAuthModal(false)}
+          onAuthSuccess={handleAuthSuccess}
+        />
+      )}
 
       {/* Click-to-Explain Glossary Modal */}
       {selectedParam && (
