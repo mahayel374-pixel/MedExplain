@@ -260,9 +260,11 @@ def build_summary_pdf(
             display_val = (
                 val if (not unit or val.lower().endswith(unit.lower())) else f"{val} {unit}"
             )
-            status = str(p.get("status") or "Review").strip()
+            status = str(p.get("status") or "Needs Verification").strip()
+            if status == "Review":
+                status = "Needs Verification"
             status_style = ParagraphStyle(
-                f"Status_{status}",
+                f"Status_{status.replace(' ', '_')}",
                 parent=cell_bold_style,
                 textColor=_status_color(status),
             )

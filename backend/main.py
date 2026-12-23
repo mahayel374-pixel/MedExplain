@@ -1,5 +1,7 @@
+from datetime import datetime
 import io
 import json
+import logging
 import os
 import re
 import uuid
@@ -19,11 +21,24 @@ import db
 from pdf_export import build_summary_pdf
 from pii import redact_pii
 from prescription import decode_prescription_shorthand
-from rag import index_report, retrieve_context
+from rag import get_report_index_owner, index_report, remove_report_index, retrieve_context
 
 load_dotenv()
 
+logger = logging.getLogger("medexplain.api")
+
+
+def _parse_allowed_origins(raw_value: str) -> list[str]:
+    origins = []
+    for item in (raw_value or "").split(","):
+        cleaned = item.strip().rstrip("/")
+        if cleaned and cleaned not in origins:
+            origins.append(cleaned)
+    return origins or ["http://localhost:5173"]
+
+
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
+ALLOWED_ORIGINS = _parse_allowed_origins(FRONTEND_URL)
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip() or "openai/gpt-oss-20b"
 GROQ_WHISPER_MODEL = (
@@ -52,7 +67,7 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no extra 
       "value": "string (value only when possible)",
       "unit": "string (empty string if none)",
       "ref_range": "string (empty string if not stated)",
-      "status": "Normal | Low | High | Review",
+      "status": "Normal | Low | High | Needs Verification",
       "simple_explanation": "1-2 short plain-English sentences explaining what this test measures and what the result generally means without diagnosing.",
       "glossary_tip": "1 short memorable tip or everyday analogy explaining this medical term."
     }
@@ -85,7 +100,7 @@ app = FastAPI(title="MedExplain API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[FRONTEND_URL],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -189,8 +204,35 @@ def _get_langfuse_client() -> Any:
         from langfuse import Langfuse
 
         return Langfuse(public_key=public_key, secret_key=secret_key, host=host)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed to initialize Langfuse client: %s", type(exc).__name__)
         return None
+
+
+def _log_langfuse_generation(
+    *,
+    name: str,
+    model: str,
+    input_payload: dict[str, Any],
+    output_payload: Any,
+    metadata: Optional[dict[str, Any]] = None,
+) -> None:
+    """Best-effort Langfuse tracing with already PII-redacted payloads."""
+    client = _get_langfuse_client()
+    if client is None:
+        return
+    try:
+        with client.start_as_current_observation(
+            name=name,
+            as_type="generation",
+            model=model,
+            input=input_payload,
+            metadata=metadata or {},
+        ) as observation:
+            observation.update(output=output_payload)
+        client.flush()
+    except Exception as exc:
+        logger.warning("Langfuse trace skipped (%s): %s", name, type(exc).__name__)
 
 
 def _log_langfuse_chat(
@@ -202,22 +244,48 @@ def _log_langfuse_chat(
     sources: list[str],
     report_id: Optional[str],
 ) -> None:
-    """Best-effort Langfuse tracing; gracefully skips if unconfigured or unavailable."""
-    client = _get_langfuse_client()
-    if client is None:
-        return
-    try:
-        with client.start_as_current_observation(
-            name="medexplain-chat",
-            as_type="generation",
-            model=model,
-            input={"question": question, "language": language, "report_id": report_id},
-            metadata={"sources": sources},
-        ) as observation:
-            observation.update(output=answer)
-        client.flush()
-    except Exception:
-        pass
+    """Best-effort Langfuse tracing for chat; always expects PII-redacted text."""
+    _log_langfuse_generation(
+        name="medexplain-chat",
+        model=model,
+        input_payload={
+            "question": redact_pii(question),
+            "language": language,
+            "report_id": report_id,
+        },
+        output_payload=redact_pii(answer),
+        metadata={"sources": sources},
+    )
+
+
+def _parse_date_sort_key(raw_date: Any, fallback_iso: Any) -> str:
+    """Normalize common lab report date strings into sortable YYYY-MM-DD keys."""
+    for candidate in (raw_date, fallback_iso):
+        text = str(candidate or "").strip()
+        if not text:
+            continue
+        # Handle ISO strings (including timestamps)
+        if re.match(r"^\d{4}-\d{2}-\d{2}", text):
+            return text[:10]
+        for fmt in (
+            "%d/%m/%Y",
+            "%d-%m-%Y",
+            "%d.%m.%Y",
+            "%d %b %Y",
+            "%d %B %Y",
+            "%b %d, %Y",
+            "%B %d, %Y",
+            "%b %Y",
+            "%B %Y",
+            "%m/%Y",
+            "%Y/%m/%d",
+        ):
+            try:
+                return datetime.strptime(text, fmt).strftime("%Y-%m-%d")
+            except ValueError:
+                continue
+        return text
+    return ""
 
 
 def _parse_json_response(raw_content: str) -> dict[str, Any]:
@@ -435,11 +503,20 @@ async def upload_report(
 
     rag_indexed = False
     try:
-        rag_indexed = index_report(report_id, redacted_text) > 0
-    except Exception:
+        owner_id = current_user["id"] if current_user else None
+        rag_indexed = index_report(report_id, redacted_text, owner_id=owner_id) > 0
+    except Exception as exc:
+        logger.warning("FAISS indexing skipped for report %s: %s", report_id, type(exc).__name__)
         rag_indexed = False
 
     ai_result = _analyze_with_groq(redacted_text)
+    _log_langfuse_generation(
+        name="medexplain-upload-analysis",
+        model=os.getenv("GROQ_MODEL", GROQ_MODEL).strip() or "openai/gpt-oss-20b",
+        input_payload={"report_id": report_id, "source_type": source_type, "redacted_chars": len(redacted_text)},
+        output_payload={"report_type": ai_result.get("report_type"), "param_count": len(ai_result.get("parameters") or [])},
+        metadata={"pii_redacted": True},
+    )
 
     raw_parameters = ai_result.get("parameters")
     verified_parameters = []
@@ -502,7 +579,7 @@ def compare_reports(
 
     for report in reports:
         date_label = report.get("report_date") or str(report.get("created_at", ""))[:10]
-        sort_key = str(report.get("report_date") or report.get("created_at") or "")
+        sort_key = _parse_date_sort_key(report.get("report_date"), report.get("created_at"))
         for param in report.get("parameters") or []:
             pname = re.sub(r"\s+", " ", str(param.get("test_name", "")).strip().lower())
             if pname != target_name:
@@ -511,6 +588,9 @@ def compare_reports(
             numeric_val = _to_float(raw_val)
             unit = str(param.get("unit") or "").strip()
             ref_range = str(param.get("ref_range") or "").strip()
+            status = str(param.get("status") or "Needs Verification").strip()
+            if status == "Review":
+                status = "Needs Verification"
             if unit:
                 distinct_units.add(unit.lower())
             if ref_range:
@@ -522,7 +602,7 @@ def compare_reports(
                     "raw_value": raw_val,
                     "unit": unit,
                     "ref_range": ref_range,
-                    "status": param.get("status") or "Review",
+                    "status": status,
                     "report_id": report.get("report_id"),
                     "_sort": sort_key,
                 }
@@ -570,6 +650,7 @@ def remove_report(
     deleted = db.delete_report(user_id=user["id"], report_id=report_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Report not found.")
+    remove_report_index(report_id)
     return {"deleted": True, "report_id": report_id}
 
 
@@ -610,16 +691,36 @@ def export_pdf(request: ExportPdfRequest):
 
 
 @app.post("/chat")
-def chat(request: ChatRequest):
+def chat(
+    request: ChatRequest,
+    authorization: Optional[str] = Header(default=None),
+):
     question = (request.question or "").strip()
     if not question:
         raise HTTPException(status_code=400, detail="Please enter a question.")
 
+    # Enforce report ownership whenever report_id is associated with a user account.
+    if request.report_id:
+        report_owner = db.get_report_owner(request.report_id) or get_report_index_owner(
+            request.report_id
+        )
+        if report_owner:
+            caller = _get_optional_user(authorization)
+            if not caller or caller["id"] != report_owner:
+                raise HTTPException(
+                    status_code=403,
+                    detail="You do not have permission to query this report.",
+                )
+
     language = "te" if (request.language or "").strip().lower() == "te" else "en"
+    redacted_question = redact_pii(question)
 
     try:
-        contexts = retrieve_context(question, report_id=request.report_id, top_k=3)
-    except Exception:
+        contexts = retrieve_context(
+            redacted_question, report_id=request.report_id, top_k=3
+        )
+    except Exception as exc:
+        logger.warning("RAG retrieval skipped: %s", type(exc).__name__)
         contexts = []
 
     sources: list[str] = []
@@ -645,11 +746,11 @@ def chat(request: ChatRequest):
         if not isinstance(turn, dict):
             continue
         role = str(turn.get("role", "")).strip().lower()
-        content = str(turn.get("content", "")).strip()
+        content = redact_pii(str(turn.get("content", "")).strip())
         if role in {"user", "assistant"} and content:
             messages.append({"role": role, "content": content})
 
-    messages.append({"role": "user", "content": question})
+    messages.append({"role": "user", "content": redacted_question})
 
     model = os.getenv("GROQ_MODEL", GROQ_MODEL).strip() or "openai/gpt-oss-20b"
     client = _get_groq_client()
@@ -666,7 +767,7 @@ def chat(request: ChatRequest):
             detail=f"Failed to generate answer with Groq API ({type(exc).__name__}).",
         ) from exc
 
-    answer = (completion.choices[0].message.content or "").strip()
+    answer = redact_pii((completion.choices[0].message.content or "").strip())
     if not answer:
         answer = (
             "దయచేసి మీ ప్రశ్నను మళ్లీ అడగండి లేదా మీ వైద్యుడిని సంప్రదించండి."
@@ -676,7 +777,7 @@ def chat(request: ChatRequest):
 
     _log_langfuse_chat(
         model=model,
-        question=question,
+        question=redacted_question,
         answer=answer,
         language=language,
         sources=sources,
@@ -726,7 +827,7 @@ async def transcribe_audio(file: UploadFile = File(...)):
     text = getattr(transcription, "text", None)
     if text is None and isinstance(transcription, dict):
         text = transcription.get("text", "")
-    return {"text": (text or "").strip()}
+    return {"text": redact_pii((text or "").strip())}
 
 
 @app.post("/speak")

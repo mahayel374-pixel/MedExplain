@@ -2,13 +2,13 @@ from pathlib import Path
 import re
 from typing import Any, Optional
 
-import fitz  # PyMuPDF
+import pymupdf
 
 SUPPORTED_PDF_EXTENSIONS = {".pdf"}
 SUPPORTED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 SUPPORTED_EXTENSIONS = SUPPORTED_PDF_EXTENSIONS | SUPPORTED_IMAGE_EXTENSIONS
 
-_VALID_STATUSES = {"Normal", "Low", "High", "Review"}
+_VALID_STATUSES = {"Normal", "Low", "High", "Needs Verification"}
 
 _NUMBER_RE = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?")
 _RANGE_RE = re.compile(
@@ -54,7 +54,7 @@ def extract_report_text(
         }
 
     try:
-        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+        with pymupdf.open(stream=file_bytes, filetype="pdf") as doc:
             page_count = doc.page_count
             pages_text = [page.get_text("text") or "" for page in doc]
     except Exception:
@@ -148,17 +148,17 @@ def compare_to_range(
 ) -> str:
     """Deterministically compare a numeric value against reference bounds.
 
-    Returns "Normal", "Low", "High", or "Review" if missing/unclear.
+    Returns "Normal", "Low", "High", or "Needs Verification" if missing/unclear.
     """
     val = _to_float(value)
     low = _to_float(ref_low)
     high = _to_float(ref_high)
 
     if val is None or (low is None and high is None):
-        return "Review"
+        return "Needs Verification"
 
     if low is not None and high is not None and low > high:
-        return "Review"
+        return "Needs Verification"
 
     if low is not None and val < low:
         return "Low"
@@ -171,12 +171,16 @@ def compare_to_range(
 
 def verify_parameter_status(parameter: dict[str, Any]) -> dict[str, Any]:
     """Double-check and normalize a parameter dict's status against its ref_range."""
+    raw_status = str(parameter.get("status") or "Needs Verification").strip().title()
+    if raw_status == "Review":
+        raw_status = "Needs Verification"
+
     result = {
         "test_name": str(parameter.get("test_name") or "Unknown Parameter").strip(),
         "value": "" if parameter.get("value") is None else str(parameter.get("value")).strip(),
         "unit": "" if parameter.get("unit") is None else str(parameter.get("unit")).strip(),
         "ref_range": "" if parameter.get("ref_range") is None else str(parameter.get("ref_range")).strip(),
-        "status": str(parameter.get("status") or "Review").strip().title(),
+        "status": raw_status,
         "simple_explanation": str(
             parameter.get("simple_explanation")
             or "This measurement helps your doctor evaluate part of your health."
@@ -193,6 +197,6 @@ def verify_parameter_status(parameter: dict[str, Any]) -> dict[str, Any]:
     if numeric_val is not None and (low is not None or high is not None):
         result["status"] = compare_to_range(numeric_val, low, high)
     elif result["status"] not in _VALID_STATUSES:
-        result["status"] = "Review"
+        result["status"] = "Needs Verification"
 
     return result

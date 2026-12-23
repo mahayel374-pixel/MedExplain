@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-import fitz
+import pymupdf
 import pytest
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -64,14 +64,14 @@ def test_redact_pii_handles_name_line_without_trailing_fields():
         (12.1, 13.0, 17.0, "Low"),
         (18.4, 13.0, 17.0, "High"),
         ("13.0", "13.0", "17.0", "Normal"),
-        (None, 13.0, 17.0, "Review"),
-        ("Negative", 0, 1, "Review"),
-        (10, None, None, "Review"),
+        (None, 13.0, 17.0, "Needs Verification"),
+        ("Negative", 0, 1, "Needs Verification"),
+        (10, None, None, "Needs Verification"),
         (180, None, 200, "Normal"),
         (240, None, 200, "High"),
         (35, 40, None, "Low"),
         (55, 40, None, "Normal"),
-        (10, 20, 10, "Review"),
+        (10, 20, 10, "Needs Verification"),
     ],
 )
 def test_compare_to_range(value, low, high, expected):
@@ -100,7 +100,7 @@ def test_parse_reference_range_and_verify_parameter_status():
 
 
 def test_extract_report_text_digital_pdf():
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((72, 72), "Hemoglobin: 14.2 g/dL  Ref: 13.0 - 17.0")
     pdf_bytes = doc.tobytes()
@@ -113,7 +113,7 @@ def test_extract_report_text_digital_pdf():
 
 
 def test_extract_report_text_blank_pdf_returns_fallback_note():
-    doc = fitz.open()
+    doc = pymupdf.open()
     doc.new_page()
     pdf_bytes = doc.tobytes()
     doc.close()
@@ -156,7 +156,7 @@ def test_upload_endpoint_image_fallback_and_pdf_redaction(monkeypatch):
     assert img_data["parameters"] == []
     assert img_data["extraction_note"]
 
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text(
         (72, 72),

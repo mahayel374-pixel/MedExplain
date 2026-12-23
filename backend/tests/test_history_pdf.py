@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import fitz
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
@@ -80,7 +80,7 @@ def test_report_save_list_compare_and_delete(monkeypatch):
     self_profile_id = reg["profiles"][0]["id"]
 
     # Prepare two synthetic PDFs
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((72, 72), "Hemoglobin: 11.4 g/dL (13.0 - 17.0)")
     pdf_bytes = doc.tobytes()
@@ -129,7 +129,7 @@ def test_report_save_list_compare_and_delete(monkeypatch):
 
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     monkeypatch.setattr(main, "Groq", lambda api_key: mock_groq)
-    monkeypatch.setattr(main, "index_report", lambda report_id, text: 0)
+    monkeypatch.setattr(main, "index_report", lambda report_id, text, owner_id=None: 0)
 
     up1 = client.post(
         "/upload",

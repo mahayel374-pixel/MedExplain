@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import fitz
+import pymupdf
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -172,7 +172,7 @@ def test_chat_endpoint_returns_answer_sources_and_language(monkeypatch):
 
 
 def test_upload_returns_report_id_and_prescription_codes(monkeypatch):
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text(
         (72, 72),

@@ -186,7 +186,11 @@ def reset_stores() -> None:
     _report_stores.clear()
 
 
-def index_report(report_id: str, redacted_text: str) -> int:
+def index_report(
+    report_id: str,
+    redacted_text: str,
+    owner_id: Optional[str] = None,
+) -> int:
     """Chunk and index PII-redacted report text in an in-memory FAISS IndexFlatIP store."""
     if not report_id or not (redacted_text or "").strip():
         return 0
@@ -201,12 +205,30 @@ def index_report(report_id: str, redacted_text: str) -> int:
 
     _report_stores[report_id] = {
         "index": index,
+        "owner_id": owner_id,
         "docs": [
             {"source": f"Uploaded Report (Section {idx + 1})", "text": chunk}
             for idx, chunk in enumerate(chunks)
         ],
     }
     return len(chunks)
+
+
+def get_report_index_owner(report_id: str) -> Optional[str]:
+    """Return the owner_id attached to an in-memory FAISS report index, if any."""
+    store = _report_stores.get(report_id)
+    if not store:
+        return None
+    owner = store.get("owner_id")
+    return str(owner) if owner else None
+
+
+def remove_report_index(report_id: str) -> bool:
+    """Evict a report's FAISS index from memory (called on report deletion)."""
+    if report_id in _report_stores:
+        del _report_stores[report_id]
+        return True
+    return False
 
 
 def retrieve_context(

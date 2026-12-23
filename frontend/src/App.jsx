@@ -9,7 +9,7 @@ const STATUS_STYLES = {
   Normal: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   High: 'bg-amber-50 text-amber-800 border-amber-200',
   Low: 'bg-rose-50 text-rose-700 border-rose-200',
-  Review: 'bg-slate-100 text-slate-700 border-slate-200',
+  'Needs Verification': 'bg-slate-100 text-slate-700 border-slate-200',
 }
 
 function formatFileSize(bytes) {
@@ -29,7 +29,8 @@ function formatDisplayValue(value, unit) {
 }
 
 function StatusPill({ status }) {
-  const normalized = STATUS_STYLES[status] ? status : 'Review'
+  const mapped = status === 'Review' ? 'Needs Verification' : status
+  const normalized = STATUS_STYLES[mapped] ? mapped : 'Needs Verification'
   return (
     <span
       className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${STATUS_STYLES[normalized]}`}
@@ -112,17 +113,43 @@ function App() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [chatHistory, chatLoading])
 
+  const clearActiveReportState = useCallback(() => {
+    setResult(null)
+    setSelectedParam(null)
+    setChatHistory([])
+    setChatError('')
+    setSpeakError('')
+    setExportError('')
+    setTrendNote('')
+    setQuestion('')
+    setAudioUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev)
+      return ''
+    })
+  }, [])
+
+  const handleSwitchProfile = useCallback(
+    (nextProfileId) => {
+      if (nextProfileId === activeProfileId) return
+      clearActiveReportState()
+      setError('')
+      setHistoryOpen(false)
+      setActiveProfileId(nextProfileId)
+    },
+    [activeProfileId, clearActiveReportState]
+  )
+
   const handleLogout = useCallback(() => {
+    clearActiveReportState()
     setToken('')
     setUser(null)
     setProfiles([])
     setActiveProfileId('')
     setSavedReports([])
     setHistoryOpen(false)
-    setTrendNote('')
     localStorage.removeItem('medexplain_token')
     localStorage.removeItem('medexplain_user')
-  }, [])
+  }, [clearActiveReportState])
 
   const fetchProfiles = useCallback(
     async (authToken) => {
@@ -136,7 +163,12 @@ function App() {
           return
         }
         const data = await res.json().catch(() => null)
-        if (res.ok && Array.isArray(data?.profiles)) {
+        if (!res.ok) {
+          setProfileError(data?.detail || `Failed to load profiles (${res.status}).`)
+          return
+        }
+        if (Array.isArray(data?.profiles)) {
+          setProfileError('')
           setProfiles(data.profiles)
           setActiveProfileId((prev) =>
             data.profiles.some((p) => p.id === prev)
@@ -145,7 +177,7 @@ function App() {
           )
         }
       } catch {
-        // Non-blocking
+        setProfileError('Unable to load family profiles right now.')
       }
     },
     [handleLogout]
@@ -163,11 +195,15 @@ function App() {
         headers: { Authorization: `Bearer ${authToken}` },
       })
       const data = await res.json().catch(() => null)
-      if (res.ok && Array.isArray(data?.reports)) {
+      if (!res.ok) {
+        setError(data?.detail || `Failed to load saved reports (${res.status}).`)
+        return
+      }
+      if (Array.isArray(data?.reports)) {
         setSavedReports(data.reports)
       }
     } catch {
-      // Non-blocking
+      setError('Unable to load saved reports right now.')
     } finally {
       setHistoryLoading(false)
     }
@@ -217,6 +253,7 @@ function App() {
       }
       const created = data.profile
       setProfiles((prev) => [...prev, created])
+      clearActiveReportState()
       setActiveProfileId(created.id)
       setNewProfileName('')
       setShowAddProfile(false)
@@ -232,14 +269,17 @@ function App() {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       })
-      if (res.ok) {
-        setSavedReports((prev) => prev.filter((r) => r.report_id !== reportId))
-        if (result?.report_id === reportId) {
-          setResult(null)
-        }
+      if (!res.ok) {
+        const data = await res.json().catch(() => null)
+        setError(data?.detail || `Could not delete report (${res.status}).`)
+        return
+      }
+      setSavedReports((prev) => prev.filter((r) => r.report_id !== reportId))
+      if (result?.report_id === reportId) {
+        clearActiveReportState()
       }
     } catch {
-      // Non-blocking
+      setError('Unable to delete report right now.')
     }
   }
 
@@ -414,9 +454,13 @@ function App() {
     setChatError('')
 
     try {
+      const headers = { 'Content-Type': 'application/json' }
+      if (token) {
+        headers.Authorization = `Bearer ${token}`
+      }
       const response = await fetch(`${API_URL}/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           report_id: result?.report_id || null,
           question: trimmed,
@@ -614,7 +658,7 @@ function App() {
                 <button
                   key={profile.id}
                   type="button"
-                  onClick={() => setActiveProfileId(profile.id)}
+                  onClick={() => handleSwitchProfile(profile.id)}
                   className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors cursor-pointer ${
                     activeProfileId === profile.id
                       ? 'border-teal-600 bg-teal-600 text-white'
