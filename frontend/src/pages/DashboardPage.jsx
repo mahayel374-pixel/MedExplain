@@ -1,6 +1,7 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
+import { DEMO_REPORTS } from '../data/demoReports.js'
 import {
   ACCEPTED_EXTENSIONS,
   API_URL,
@@ -21,12 +22,14 @@ export default function DashboardPage() {
     profileError,
     setProfileError,
     savedReports,
+    sessionReports,
     historyLoading,
     reportsError,
     switchProfile,
     createProfile,
     deleteReport,
     registerSessionReport,
+    loadGuestDemoReports,
     refreshReports,
     setTrendNote,
   } = useAuth()
@@ -35,14 +38,24 @@ export default function DashboardPage() {
   const [isDragging, setIsDragging] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
+  const [loadingDemo, setLoadingDemo] = useState(false)
+  const [demoMessage, setDemoMessage] = useState('')
 
   const [showAddProfile, setShowAddProfile] = useState(false)
   const [newProfileName, setNewProfileName] = useState('')
 
+  // Show saved reports when logged in; show session demo reports for guests
+  const visibleReports = useMemo(() => {
+    if (user) return savedReports
+    return Object.values(sessionReports || {}).sort((a, b) =>
+      String(b.report_date || '').localeCompare(String(a.report_date || ''))
+    )
+  }, [user, savedReports, sessionReports])
+
   const stats = useMemo(() => {
     let totalParams = 0
     let flaggedCount = 0
-    for (const report of savedReports) {
+    for (const report of visibleReports) {
       for (const param of report.parameters || []) {
         totalParams += 1
         const st = normalizeStatus(param.status)
@@ -50,11 +63,11 @@ export default function DashboardPage() {
       }
     }
     return {
-      totalReports: savedReports.length,
+      totalReports: visibleReports.length,
       flaggedCount,
       totalParams,
     }
-  }, [savedReports])
+  }, [visibleReports])
 
   const validateAndSelectFile = (file) => {
     if (!file) return
@@ -69,6 +82,41 @@ export default function DashboardPage() {
     setSelectedFile(file)
   }
 
+  const handleLoadDemoData = async () => {
+    setLoadingDemo(true)
+    setDemoMessage('')
+    setUploadError('')
+
+    try {
+      if (user && token && activeProfileId) {
+        const params = new URLSearchParams({ profile_id: activeProfileId })
+        const res = await fetch(`${API_URL}/reports/demo?${params}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        const data = await res.json().catch(() => null)
+        if (!res.ok) {
+          throw new Error(
+            data?.detail || `Could not seed demo reports (${res.status}).`
+          )
+        }
+        await refreshReports()
+        setDemoMessage(
+          `Loaded 2 sample lab reports (June & December 2026) for ${activeProfile?.name || 'Self'}. Check the History & Trend Chart below!`
+        )
+      } else {
+        loadGuestDemoReports(DEMO_REPORTS)
+        setDemoMessage(
+          'Loaded 2 sample lab reports (June & December 2026) for guest preview. Click "View Details" on either report to test range bars, Telugu mode, and citations!'
+        )
+      }
+    } catch (err) {
+      setUploadError(err.message || 'Could not load demo reports.')
+    } finally {
+      setLoadingDemo(false)
+    }
+  }
+
   const handleUpload = async (event) => {
     event.preventDefault()
     if (!selectedFile) {
@@ -78,6 +126,7 @@ export default function DashboardPage() {
 
     setUploading(true)
     setUploadError('')
+    setDemoMessage('')
 
     try {
       const formData = new FormData()
@@ -124,13 +173,15 @@ export default function DashboardPage() {
       setNewProfileName('')
       setShowAddProfile(false)
     } catch {
-      // profileError is surfaced in context
+      // profileError surfaced in context
     }
   }
 
+  const showHistoryPanel = Boolean(user) || visibleReports.length > 0
+
   return (
     <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-8 space-y-6">
-      {/* Page Title & Guest Banner */}
+      {/* Page Title & Quick Actions */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">
@@ -142,19 +193,39 @@ export default function DashboardPage() {
           <p className="text-sm text-slate-600 mt-1">
             {user
               ? 'Manage family profiles, upload new lab reports, and monitor trends over time.'
-              : 'Upload a report immediately, or sign in to save history and manage family sub-profiles.'}
+              : 'Upload a report immediately, load sample demo reports, or sign in to save history.'}
           </p>
         </div>
 
-        {!user && (
-          <Link
-            to="/login"
-            className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 transition-colors"
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleLoadDemoData}
+            disabled={loadingDemo}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-200 bg-cyan-50 px-4 py-2 text-xs font-semibold text-cyan-900 hover:bg-cyan-100 disabled:opacity-60 transition-colors cursor-pointer"
           >
-            Sign In to Save History
-          </Link>
-        )}
+            {loadingDemo ? 'Loading Demo...' : 'Load Demo Data'}
+          </button>
+
+          {!user && (
+            <Link
+              to="/login"
+              className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 transition-colors"
+            >
+              Sign In to Save History
+            </Link>
+          )}
+        </div>
       </div>
+
+      {demoMessage && (
+        <div
+          role="status"
+          className="rounded-xl bg-teal-50 border border-teal-200 px-4 py-3 text-xs sm:text-sm text-teal-900"
+        >
+          {demoMessage}
+        </div>
+      )}
 
       {/* Family Sub-Profile Switcher */}
       {user && (
@@ -227,21 +298,21 @@ export default function DashboardPage() {
       )}
 
       {/* Summary Stat Cards */}
-      {user && (
+      {showHistoryPanel && (
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm">
+          <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm border-t-2 border-t-teal-500">
             <p className="text-xs font-medium text-slate-500">Active Profile</p>
             <p className="mt-1.5 text-2xl font-bold text-slate-900 truncate">
-              {activeProfile?.name || 'Self'}
+              {user ? activeProfile?.name || 'Self' : 'Guest Demo'}
             </p>
           </div>
-          <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm">
-            <p className="text-xs font-medium text-slate-500">Saved Reports</p>
+          <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm border-t-2 border-t-cyan-500">
+            <p className="text-xs font-medium text-slate-500">Reports Loaded</p>
             <p className="mt-1.5 text-2xl font-bold text-teal-700">
               {stats.totalReports}
             </p>
           </div>
-          <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm">
+          <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm border-t-2 border-t-amber-500">
             <p className="text-xs font-medium text-slate-500">
               Out-of-Range Flags
             </p>
@@ -249,7 +320,7 @@ export default function DashboardPage() {
               {stats.flaggedCount}
             </p>
           </div>
-          <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm">
+          <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm border-t-2 border-t-slate-400">
             <p className="text-xs font-medium text-slate-500">
               Parameters Tracked
             </p>
@@ -261,19 +332,19 @@ export default function DashboardPage() {
       )}
 
       {/* Quick Upload + Report History Grid */}
-      <div className={`grid gap-6 ${user ? 'lg:grid-cols-12' : ''}`}>
+      <div className={`grid gap-6 ${showHistoryPanel ? 'lg:grid-cols-12' : ''}`}>
         {/* Quick Upload Card */}
         <section
           className={`rounded-2xl bg-white border border-slate-200 shadow-sm p-6 ${
-            user ? 'lg:col-span-5' : ''
+            showHistoryPanel ? 'lg:col-span-5' : ''
           }`}
         >
           <h2 className="text-base font-bold text-slate-900">
             Quick Report Upload
           </h2>
           <p className="mt-1 text-xs text-slate-600">
-            Personal identifiers are auto-redacted before AI analysis.
-            {user && activeProfile ? ` Saves to ${activeProfile.name}.` : ''}
+            Supports digital PDFs, scanned PDFs &amp; JPG/PNG (Groq Vision OCR).
+            Personal identifiers are auto-redacted first.
           </p>
 
           <form onSubmit={handleUpload} className="mt-4 space-y-4">
@@ -300,7 +371,7 @@ export default function DashboardPage() {
                 onChange={(e) => validateAndSelectFile(e.target.files?.[0])}
                 className="sr-only"
               />
-              <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-white border border-slate-200 text-teal-600">
+              <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-white border border-slate-200 text-teal-600 shadow-xs">
                 <svg
                   className="h-5 w-5"
                   fill="none"
@@ -359,7 +430,7 @@ export default function DashboardPage() {
         </section>
 
         {/* Report History Card */}
-        {user && (
+        {showHistoryPanel && (
           <section className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 shadow-sm p-6 flex flex-col">
             <div className="flex items-center justify-between gap-2 mb-4">
               <div>
@@ -367,7 +438,9 @@ export default function DashboardPage() {
                   Report History
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Saved reports for {activeProfile?.name || 'Self'}
+                  {user
+                    ? `Saved reports for ${activeProfile?.name || 'Self'}`
+                    : 'Loaded demo reports (session preview)'}
                 </p>
               </div>
             </div>
@@ -382,31 +455,42 @@ export default function DashboardPage() {
               <p className="text-sm text-slate-500 py-10 text-center">
                 Loading saved reports...
               </p>
-            ) : savedReports.length === 0 ? (
+            ) : visibleReports.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-6 py-10 text-center">
                 <p className="text-sm font-medium text-slate-700">
                   No saved reports yet for {activeProfile?.name || 'this profile'}.
                 </p>
                 <p className="text-xs text-slate-500 mt-1">
-                  Upload a digital PDF on the left to create your first summary.
+                  Upload a report on the left or click{' '}
+                  <strong>Load Demo Data</strong> above to preview two sample
+                  reports and trends.
                 </p>
               </div>
             ) : (
               <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
-                {savedReports.map((report) => {
+                {visibleReports.map((report) => {
+                  const routeKey = report._routeId || report.report_id
                   const flags = (report.parameters || []).filter((p) => {
                     const st = normalizeStatus(p.status)
                     return st === 'High' || st === 'Low'
                   }).length
+                  const isDemo = String(report.report_id || '').startsWith('demo-')
                   return (
                     <div
-                      key={report.report_id}
-                      className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-wrap items-center justify-between gap-3 hover:border-teal-300 transition-colors"
+                      key={routeKey}
+                      className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-wrap items-center justify-between gap-3 hover:border-teal-300 hover:bg-white transition-colors"
                     >
                       <div>
-                        <p className="text-sm font-bold text-slate-900">
-                          {report.report_type || 'General Lab Report'}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-bold text-slate-900">
+                            {report.report_type || 'General Lab Report'}
+                          </p>
+                          {isDemo && (
+                            <span className="rounded-full bg-cyan-50 border border-cyan-200 px-2 py-0.5 text-[10px] font-semibold text-cyan-800">
+                              Demo
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500 mt-0.5">
                           {report.report_date ||
                             String(report.created_at || '').slice(0, 10) ||
@@ -417,18 +501,20 @@ export default function DashboardPage() {
                       </div>
                       <div className="flex items-center gap-2">
                         <Link
-                          to={`/reports/${report.report_id}`}
+                          to={`/reports/${routeKey}`}
                           className="rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 transition-colors"
                         >
                           View Details
                         </Link>
-                        <button
-                          type="button"
-                          onClick={() => deleteReport(report.report_id)}
-                          className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
-                        >
-                          Delete
-                        </button>
+                        {user && report.saved && (
+                          <button
+                            type="button"
+                            onClick={() => deleteReport(report.report_id)}
+                            className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        )}
                       </div>
                     </div>
                   )
@@ -439,7 +525,7 @@ export default function DashboardPage() {
         )}
       </div>
 
-      {/* Lazy-Loaded Trend Chart */}
+      {/* Lazy-Loaded Trend Chart (authenticated users with saved reports) */}
       {user && activeProfileId && savedReports.length > 0 && (
         <Suspense
           fallback={

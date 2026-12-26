@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import RangeBar from '../components/RangeBar.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 
 const STEPS = [
@@ -6,52 +7,85 @@ const STEPS = [
     step: '01',
     title: 'Upload Your Report',
     description:
-      'Drop a digital PDF lab report (JPG/PNG OCR coming next). Personal details like names, phone numbers, emails, addresses, and IDs are masked first.',
+      'Upload a digital PDF, scanned PDF, or JPG/PNG photo (Groq Vision OCR). Personal identifiers are masked before AI processing.',
   },
   {
     step: '02',
     title: 'Review Plain-Language Breakdown',
     description:
-      'Every parameter is checked deterministically against its printed lab range — labeled Normal, High, Low, or Needs Verification — with simple explanations.',
+      'Every parameter is checked deterministically against its printed lab range with visual range bars and Normal, High, Low, or Needs Verification pills.',
   },
   {
     step: '03',
     title: 'Ask Questions & Prepare for Your Visit',
     description:
-      'Chat in English or తెలుగు with voice support, listen with Read Aloud, track past report trends, and download a Pre-Visit Doctor Prep PDF.',
+      'Chat in English or తెలుగు with MedlinePlus, NIH & WHO citations, listen with Read Aloud, track past trends, and export a Pre-Visit Doctor Prep PDF.',
   },
 ]
 
 const FEATURES = [
   {
-    title: 'English & తెలుగు Multilingual Support',
+    title: 'Trusted RAG Citations (MedlinePlus, NIH, WHO)',
     description:
-      'Ask follow-up questions in English or Telugu script, decode prescription shorthand in both languages, and listen to summaries read aloud.',
+      'Every chatbot reply cites authoritative public health references with clickable source badges — never unverified guesswork.',
   },
   {
     title: 'Privacy-First PII Auto-Redact',
     description:
-      'Patient names, doctor names, DOBs, phone numbers, emails, Aadhaar-style IDs, lab IDs, and addresses are masked before AI or tracing calls.',
+      'Patient names, doctor names, DOBs, phone numbers, emails, Aadhaar-style IDs, lab IDs, and addresses are masked before AI or Langfuse tracing.',
   },
   {
-    title: 'Lab Parameter Breakdown & Glossary',
+    title: 'English & తెలుగు Voice + Seamless Switch',
     description:
-      'Deterministic range checking paired with calm, click-to-explain glossary cards for Hemoglobin, TSH, Creatinine, Lipid markers, and more.',
+      'Switch between English and Telugu anytime — summaries, doctor prep questions, glossary cards, chatbot replies, and Read Aloud audio stay aligned.',
   },
   {
-    title: 'FAISS RAG Chatbot + Voice Input',
+    title: 'Visual Lab Range Bars & Glossary',
     description:
-      'Answers stay grounded in curated medical definitions and your redacted report, citing sources with optional Whisper voice transcription.',
+      'See exactly where each number lands inside the printed lab range, and click any test name for a plain-language glossary card.',
   },
   {
     title: 'Family Sub-Profiles & Trend Charts',
     description:
-      'Keep reports separated for Self, Amma, Nanna, and loved ones. Compare values over time with unit and lab-range difference warnings.',
+      'Keep reports cleanly isolated for Self, Amma, Nanna, and loved ones. Compare lab values across dates with unit/range difference warnings.',
   },
   {
     title: 'Pre-Visit Doctor Prep Card PDF',
     description:
-      'Export a clean patient-friendly summary highlighting out-of-range markers, historical trend notes, and 3–4 focused questions for your doctor.',
+      'Export a clean patient-friendly summary highlighting out-of-range markers, historical trend notes, and focused questions for your doctor.',
+  },
+]
+
+const COMPARISON_ROWS = [
+  {
+    feature: 'PII Auto-Redaction before AI & tracing',
+    medexplain: 'Built-in automatically',
+    chatgpt: 'Manual editing required',
+  },
+  {
+    feature: 'Trusted Medical Citations (MedlinePlus / NIH / WHO)',
+    medexplain: 'Clickable RAG source badges',
+    chatgpt: 'Generic / ungrounded responses',
+  },
+  {
+    feature: 'Lab Range Verification & Visual Range Bars',
+    medexplain: 'Deterministic math check + bar',
+    chatgpt: 'LLM text estimate only',
+  },
+  {
+    feature: 'Family Sub-Profiles & Historical Trend Charts',
+    medexplain: 'Isolated profiles + Recharts',
+    chatgpt: 'Mixed single chat thread',
+  },
+  {
+    feature: 'Pre-Visit Doctor Prep Card PDF Export',
+    medexplain: 'One-click downloadable PDF',
+    chatgpt: 'Copy-paste plain text',
+  },
+  {
+    feature: 'Bilingual English / తెలుగు + Voice Q&A + Read Aloud',
+    medexplain: 'Built-in Whisper + gTTS sync',
+    chatgpt: 'No dedicated report UI',
   },
 ]
 
@@ -62,11 +96,11 @@ export default function LandingPage() {
     <div className="flex-1 flex flex-col">
       {/* Hero Section */}
       <section className="relative overflow-hidden bg-gradient-to-b from-teal-50/90 via-cyan-50/40 to-slate-50 border-b border-slate-200/70">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 py-16 sm:py-24 grid gap-12 lg:grid-cols-12 items-center">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 py-16 sm:py-22 grid gap-12 lg:grid-cols-12 items-center">
           <div className="lg:col-span-7 space-y-6">
             <span className="inline-flex items-center gap-2 rounded-full bg-white border border-teal-200 px-3.5 py-1 text-xs font-semibold text-teal-800 shadow-xs">
               <span className="h-2 w-2 rounded-full bg-teal-500" />
-              GenAI Medical Report Education &middot; English &amp; తెలుగు
+              GenAI Medical Report Education &middot; MedlinePlus / NIH / WHO Grounded
             </span>
 
             <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-900 leading-[1.12]">
@@ -79,9 +113,8 @@ export default function LandingPage() {
             <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-2xl">
               Medical reports are packed with abbreviations, units, and dense
               tables. MedExplain helps patients and caregivers read lab values
-              safely, ask follow-up questions by text or voice, and walk into
-              every doctor visit prepared — without diagnosing or storing
-              unredacted identifiers.
+              safely, ask follow-up questions in English or తెలుగు with cited
+              sources, and walk into every doctor visit prepared.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -110,17 +143,17 @@ export default function LandingPage() {
                     to="/dashboard"
                     className="inline-flex items-center justify-center rounded-xl px-4 py-3 text-sm font-semibold text-teal-700 hover:text-teal-900 transition-colors"
                   >
-                    Try Demo Upload &rarr;
+                    Try Demo Dashboard &rarr;
                   </Link>
                 </>
               )}
             </div>
           </div>
 
-          {/* Preview Card */}
+          {/* Preview Card with Visual Range Bars */}
           <div className="lg:col-span-5">
             <div className="rounded-3xl bg-white border border-slate-200 shadow-lg p-6 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
                 <div>
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-700">
                     Sample Preview
@@ -134,59 +167,125 @@ export default function LandingPage() {
                 </span>
               </div>
 
-              <div className="space-y-2.5 text-sm">
-                <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 border border-slate-100">
-                  <div>
-                    <p className="font-semibold text-slate-900">Hemoglobin</p>
-                    <p className="text-xs text-slate-500">Range: 13.0 - 17.0 g/dL</p>
+              <div className="space-y-3 text-sm">
+                {[
+                  {
+                    name: 'Hemoglobin',
+                    range: '13.0 - 17.0',
+                    val: '11.4',
+                    unit: 'g/dL',
+                    status: 'Low',
+                    pill: 'bg-rose-50 border-rose-200 text-rose-700',
+                  },
+                  {
+                    name: 'WBC Count',
+                    range: '4,000 - 11,000',
+                    val: '7200',
+                    unit: '/uL',
+                    status: 'Normal',
+                    pill: 'bg-emerald-50 border-emerald-200 text-emerald-700',
+                  },
+                  {
+                    name: 'LDL Cholesterol',
+                    range: '< 100',
+                    val: '138',
+                    unit: 'mg/dL',
+                    status: 'High',
+                    pill: 'bg-amber-50 border-amber-200 text-amber-800',
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.name}
+                    className="rounded-xl bg-slate-50 px-3.5 py-3 border border-slate-100 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-slate-900">{item.name}</p>
+                        <p className="text-[11px] text-slate-500">
+                          Range: {item.range} {item.unit}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-semibold text-slate-900">
+                          {item.val} {item.unit}
+                        </p>
+                        <span
+                          className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${item.pill}`}
+                        >
+                          {item.status}
+                        </span>
+                      </div>
+                    </div>
+                    <RangeBar
+                      value={item.val}
+                      refRange={item.range}
+                      status={item.status}
+                      compact
+                    />
                   </div>
-                  <div className="text-right">
-                    <p className="font-semibold text-slate-900">11.8 g/dL</p>
-                    <span className="inline-block rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
-                      Low
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 border border-slate-100">
-                  <div>
-                    <p className="font-semibold text-slate-900">WBC Count</p>
-                    <p className="text-xs text-slate-500">Range: 4,000 - 11,000 /uL</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="font-semibold text-slate-900">7,200 /uL</p>
-                    <span className="inline-block rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                      Normal
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 border border-slate-100">
-                  <div>
-                    <p className="font-semibold text-slate-900">LDL Cholesterol</p>
-                    <p className="text-xs text-slate-500">Range: &lt; 100 mg/dL</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="font-semibold text-slate-900">138 mg/dL</p>
-                    <span className="inline-block rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                      High
-                    </span>
-                  </div>
-                </div>
+                ))}
               </div>
 
-              <div className="rounded-xl bg-teal-50 border border-teal-200 p-3 text-xs text-teal-900">
-                <span className="font-semibold">Doctor Prep Tip:</span> Bring
-                this summary to discuss how these markers relate to your health
-                and whether repeat testing is helpful.
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-teal-50 border border-teal-200 px-3 py-2.5 text-xs text-teal-900">
+                <span>
+                  <span className="font-semibold">Sources:</span> MedlinePlus, WHO
+                </span>
+                <span className="font-semibold text-teal-700">Doctor Prep Ready</span>
               </div>
             </div>
           </div>
         </div>
       </section>
 
+      {/* Why MedExplain vs ChatGPT */}
+      <section className="mx-auto max-w-6xl px-4 sm:px-6 pt-14 pb-6 w-full">
+        <div className="rounded-3xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-6 sm:px-8 py-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 bg-gradient-to-r from-slate-50 to-teal-50/40">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">
+                Purpose-Built Healthcare UX
+              </p>
+              <h2 className="mt-1 text-2xl sm:text-3xl font-bold text-slate-900">
+                Why MedExplain vs. ChatGPT?
+              </h2>
+            </div>
+            <p className="text-xs sm:text-sm text-slate-600 max-w-md">
+              General chat tools aren&apos;t built for sensitive lab reports,
+              multilingual families, or repeatable clinical verification.
+            </p>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="bg-slate-50/80 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  <th className="px-6 py-3">Capability</th>
+                  <th className="px-6 py-3 text-teal-800">MedExplain</th>
+                  <th className="px-6 py-3 text-slate-500">Generic ChatGPT</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {COMPARISON_ROWS.map((row) => (
+                  <tr key={row.feature} className="hover:bg-slate-50/60">
+                    <td className="px-6 py-3.5 font-medium text-slate-900">
+                      {row.feature}
+                    </td>
+                    <td className="px-6 py-3.5 font-semibold text-teal-700">
+                      ✓ {row.medexplain}
+                    </td>
+                    <td className="px-6 py-3.5 text-slate-500">
+                      {row.chatgpt}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       {/* Problem Statement */}
-      <section className="mx-auto max-w-6xl px-4 sm:px-6 py-14">
+      <section className="mx-auto max-w-6xl px-4 sm:px-6 py-10 w-full">
         <div className="rounded-3xl bg-slate-900 text-white p-8 sm:p-10 grid gap-6 md:grid-cols-12 items-center">
           <div className="md:col-span-4">
             <p className="text-xs font-semibold uppercase tracking-wider text-teal-300">
@@ -210,7 +309,7 @@ export default function LandingPage() {
       </section>
 
       {/* 3-Step How It Works */}
-      <section className="mx-auto max-w-6xl px-4 sm:px-6 py-12">
+      <section className="mx-auto max-w-6xl px-4 sm:px-6 py-10 w-full">
         <div className="text-center max-w-2xl mx-auto mb-10">
           <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">
             How It Works
@@ -224,7 +323,7 @@ export default function LandingPage() {
           {STEPS.map((item) => (
             <div
               key={item.step}
-              className="rounded-2xl bg-white border border-slate-200 p-6 shadow-sm"
+              className="rounded-2xl bg-white border border-slate-200 p-6 shadow-sm hover:shadow-md transition-shadow"
             >
               <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-teal-50 border border-teal-200 text-sm font-bold text-teal-700">
                 {item.step}
@@ -256,7 +355,7 @@ export default function LandingPage() {
             {FEATURES.map((feat) => (
               <div
                 key={feat.title}
-                className="rounded-2xl bg-slate-50 border border-slate-200 p-5"
+                className="rounded-2xl bg-slate-50 border border-slate-200 p-5 hover:border-teal-300 transition-colors"
               >
                 <div className="h-2 w-8 rounded-full bg-gradient-to-r from-teal-500 to-cyan-500 mb-3" />
                 <h3 className="text-base font-bold text-slate-900">
@@ -272,26 +371,29 @@ export default function LandingPage() {
           <div className="mt-12 rounded-2xl bg-teal-50 border border-teal-200 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
               <h3 className="text-lg font-bold text-slate-900">
-                Ready to review a report clearly?
+                Ready to explore a full multi-report demo?
               </h3>
               <p className="text-sm text-slate-600 mt-1">
-                Create a free account for family profiles and history, or try a
-                single upload right away.
+                Open the Dashboard and click <strong>Load Demo Data</strong> to
+                preview range bars, citations, trends, and Doctor Prep Cards
+                instantly.
               </p>
             </div>
             <div className="flex flex-wrap gap-3">
               <Link
-                to={user ? '/dashboard' : '/register'}
+                to="/dashboard"
                 className="rounded-xl bg-teal-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-teal-700 transition-colors"
               >
-                {user ? 'Go to Dashboard' : 'Create Free Account'}
+                Open Dashboard
               </Link>
-              <Link
-                to="/dashboard"
-                className="rounded-xl border border-teal-300 bg-white px-5 py-2.5 text-sm font-semibold text-teal-800 hover:bg-teal-100/60 transition-colors"
-              >
-                Upload a Report
-              </Link>
+              {!user && (
+                <Link
+                  to="/register"
+                  className="rounded-xl border border-teal-300 bg-white px-5 py-2.5 text-sm font-semibold text-teal-800 hover:bg-teal-100/60 transition-colors"
+                >
+                  Create Free Account
+                </Link>
+              )}
             </div>
           </div>
         </div>
