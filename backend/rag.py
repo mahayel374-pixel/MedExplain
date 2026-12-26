@@ -226,6 +226,14 @@ _kb_index: Any = None
 _report_stores: dict[str, dict[str, Any]] = {}
 
 
+def should_skip_embeddings() -> bool:
+    """Avoid loading PyTorch/SentenceTransformer/FAISS on 512 MB Render Free tier."""
+    for env_key in ("RENDER", "LOW_MEMORY_MODE", "DISABLE_RAG_EMBEDDINGS"):
+        if os.getenv(env_key, "").strip().lower() in {"1", "true", "yes"}:
+            return True
+    return False
+
+
 def _get_faiss() -> Any:
     import faiss
 
@@ -303,13 +311,32 @@ def index_report(
     redacted_text: str,
     owner_id: Optional[str] = None,
 ) -> int:
-    """Chunk and index PII-redacted report text in an in-memory FAISS IndexFlatIP store."""
+    """Chunk and store PII-redacted report text; skip heavy embeddings on low-memory hosts."""
     if not report_id or not (redacted_text or "").strip():
         return 0
 
     chunks = chunk_text(redacted_text)
     if not chunks:
         return 0
+
+    docs = [
+        {
+            "source": f"Uploaded Report (Section {idx + 1})",
+            "publisher": "Uploaded Report",
+            "title": f"Section {idx + 1}",
+            "url": "",
+            "text": chunk,
+        }
+        for idx, chunk in enumerate(chunks)
+    ]
+
+    if should_skip_embeddings():
+        _report_stores[report_id] = {
+            "index": None,
+            "owner_id": owner_id,
+            "docs": docs,
+        }
+        return len(chunks)
 
     vectors = _embed_texts(chunks)
     index = _get_faiss().IndexFlatIP(vectors.shape[1])
@@ -318,16 +345,7 @@ def index_report(
     _report_stores[report_id] = {
         "index": index,
         "owner_id": owner_id,
-        "docs": [
-            {
-                "source": f"Uploaded Report (Section {idx + 1})",
-                "publisher": "Uploaded Report",
-                "title": f"Section {idx + 1}",
-                "url": "",
-                "text": chunk,
-            }
-            for idx, chunk in enumerate(chunks)
-        ],
+        "docs": docs,
     }
     return len(chunks)
 
@@ -341,8 +359,12 @@ def get_report_index_owner(report_id: str) -> Optional[str]:
     return str(owner) if owner else None
 
 
-def retrieve_glossary_fallback(query: str, top_k: int = 3) -> list[dict[str, Any]]:
-    """Lightweight keyword fallback against the curated KB when embeddings are unavailable."""
+def retrieve_glossary_fallback(
+    query: str,
+    top_k: int = 3,
+    report_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Lightweight keyword fallback against the curated KB and stored report chunks."""
     tokens = {
         tok
         for tok in re.findall(r"[a-z0-9]+", (query or "").lower())
@@ -351,22 +373,27 @@ def retrieve_glossary_fallback(query: str, top_k: int = 3) -> list[dict[str, Any
     if not tokens or top_k <= 0:
         return []
 
+    entries: list[dict[str, str]] = list(MEDICAL_KNOWLEDGE_BASE)
+    if report_id and report_id in _report_stores:
+        entries.extend(_report_stores[report_id].get("docs") or [])
+
     scored: list[dict[str, Any]] = []
-    for entry in MEDICAL_KNOWLEDGE_BASE:
+    for entry in entries:
         haystack = f"{entry['source']} {entry['text']}".lower()
         hay_tokens = set(re.findall(r"[a-z0-9]+", haystack))
         overlap = len(tokens & hay_tokens)
         source_tokens = set(re.findall(r"[a-z0-9]+", entry["source"].lower()))
         source_hits = len(tokens & source_tokens)
-        total = overlap + source_hits * 2
+        report_boost = 2.0 if entry.get("publisher") == "Uploaded Report" and overlap > 0 else 0.0
+        total = overlap + source_hits * 2 + report_boost
         if total > 0:
             scored.append(
                 {
                     "text": entry["text"],
                     "source": entry["source"],
-                    "publisher": entry["publisher"],
-                    "title": entry["title"],
-                    "url": entry["url"],
+                    "publisher": entry.get("publisher", "Medical Glossary"),
+                    "title": entry.get("title", entry["source"]),
+                    "url": entry.get("url", ""),
                     "score": float(total),
                 }
             )
@@ -393,6 +420,11 @@ def retrieve_context(
     if not cleaned_query or top_k <= 0:
         return []
 
+    if should_skip_embeddings():
+        return retrieve_glossary_fallback(
+            cleaned_query, top_k=top_k, report_id=report_id
+        )
+
     query_vec = _embed_texts([cleaned_query])
     candidates: list[dict[str, Any]] = []
 
@@ -418,22 +450,29 @@ def retrieve_context(
         store = _report_stores[report_id]
         rep_index: Any = store["index"]
         rep_docs: list[dict[str, str]] = store["docs"]
-        rep_k = min(top_k, rep_index.ntotal)
-        if rep_k > 0:
-            scores, indices = rep_index.search(query_vec, rep_k)
-            for score, idx in zip(scores[0], indices[0]):
-                if 0 <= idx < len(rep_docs):
-                    entry = rep_docs[idx]
-                    candidates.append(
-                        {
-                            "text": entry["text"],
-                            "source": entry["source"],
-                            "publisher": entry.get("publisher", "Uploaded Report"),
-                            "title": entry.get("title", entry["source"]),
-                            "url": entry.get("url", ""),
-                            "score": float(score),
-                        }
-                    )
+        if rep_index is None:
+            candidates.extend(
+                retrieve_glossary_fallback(
+                    cleaned_query, top_k=top_k, report_id=report_id
+                )
+            )
+        else:
+            rep_k = min(top_k, rep_index.ntotal)
+            if rep_k > 0:
+                scores, indices = rep_index.search(query_vec, rep_k)
+                for score, idx in zip(scores[0], indices[0]):
+                    if 0 <= idx < len(rep_docs):
+                        entry = rep_docs[idx]
+                        candidates.append(
+                            {
+                                "text": entry["text"],
+                                "source": entry["source"],
+                                "publisher": entry.get("publisher", "Uploaded Report"),
+                                "title": entry.get("title", entry["source"]),
+                                "url": entry.get("url", ""),
+                                "score": float(score),
+                            }
+                        )
 
     candidates.sort(key=lambda item: item["score"], reverse=True)
     return candidates[:top_k]

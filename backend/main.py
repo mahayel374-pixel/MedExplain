@@ -40,12 +40,15 @@ logger = logging.getLogger("medexplain.api")
 
 
 def _parse_allowed_origins(raw_value: str) -> list[str]:
-    origins = []
+    origins: list[str] = []
     for item in (raw_value or "").split(","):
         cleaned = item.strip().rstrip("/")
         if cleaned and cleaned not in origins:
             origins.append(cleaned)
-    return origins or ["http://localhost:5173"]
+    for local_origin in ("http://localhost:5173", "http://localhost:5174"):
+        if local_origin not in origins:
+            origins.append(local_origin)
+    return origins
 
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
@@ -1314,7 +1317,9 @@ def chat(
         contexts = []
 
     if not contexts:
-        contexts = retrieve_glossary_fallback(redacted_question, top_k=3)
+        contexts = retrieve_glossary_fallback(
+            redacted_question, report_id=request.report_id, top_k=3
+        )
 
     sources: list[str] = []
     source_details: list[dict[str, str]] = []

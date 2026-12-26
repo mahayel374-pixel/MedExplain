@@ -306,4 +306,31 @@ def test_parse_allowed_origins_supports_multiple_urls_and_strips_slashes():
         "https://medexplain.vercel.app",
         "https://preview.vercel.app",
         "http://localhost:5173",
+        "http://localhost:5174",
     ]
+
+
+def test_rag_low_memory_mode_skips_embeddings_and_uses_keyword_retrieval(monkeypatch):
+    import rag
+
+    rag.reset_stores()
+    monkeypatch.setenv("RENDER", "true")
+
+    def _boom():
+        raise AssertionError("Embeddings must not load on Render Free 512 MB tier")
+
+    monkeypatch.setattr(rag, "_get_embedding_model", _boom)
+    monkeypatch.setattr(rag, "_get_faiss", _boom)
+
+    count = rag.index_report(
+        "render-mem-test",
+        "Hemoglobin 11.4 g/dL (Ref 13.0 - 17.0)",
+        owner_id="user-1",
+    )
+    assert count == 1
+    assert rag.get_report_index_owner("render-mem-test") == "user-1"
+
+    hits = rag.retrieve_context("Hemoglobin", report_id="render-mem-test", top_k=3)
+    assert any("Uploaded Report" in h["source"] for h in hits)
+    assert any("MedlinePlus" in h["source"] for h in hits)
+    rag.remove_report_index("render-mem-test")

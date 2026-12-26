@@ -64,9 +64,8 @@ export default function DashboardPage() {
   const [showAddProfile, setShowAddProfile] = useState(false)
   const [newProfileName, setNewProfileName] = useState('')
 
-  const scrollToUpload = () => {
-    uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    setTimeout(() => fileInputRef.current?.focus(), 300)
+  const handleBannerUploadClick = () => {
+    fileInputRef.current?.click()
   }
 
   const visibleReports = useMemo(() => {
@@ -115,6 +114,7 @@ export default function DashboardPage() {
     }
     setUploadError('')
     setSelectedFile(file)
+    uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
 
   const handleLoadDemoData = async () => {
@@ -322,7 +322,7 @@ export default function DashboardPage() {
         <div className="flex flex-wrap items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={scrollToUpload}
+            onClick={handleBannerUploadClick}
             className="rounded-xl bg-[#2A8C82] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#22746C] transition-colors cursor-pointer"
           >
             Upload a Report
