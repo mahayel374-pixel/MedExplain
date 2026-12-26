@@ -2,6 +2,7 @@ import { lazy, Suspense, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
 import { DEMO_REPORTS } from '../data/demoReports.js'
+import { fetchWithRetry } from '../utils/fetchWithRetry.js'
 import {
   ACCEPTED_EXTENSIONS,
   API_URL,
@@ -37,6 +38,7 @@ export default function DashboardPage() {
   const [selectedFile, setSelectedFile] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [uploadStatus, setUploadStatus] = useState('')
   const [uploadError, setUploadError] = useState('')
   const [loadingDemo, setLoadingDemo] = useState(false)
   const [demoMessage, setDemoMessage] = useState('')
@@ -90,10 +92,14 @@ export default function DashboardPage() {
     try {
       if (user && token && activeProfileId) {
         const params = new URLSearchParams({ profile_id: activeProfileId })
-        const res = await fetch(`${API_URL}/reports/demo?${params}`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-        })
+        const res = await fetchWithRetry(
+          `${API_URL}/reports/demo?${params}`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+          },
+          { onRetry: (msg) => setDemoMessage(msg) }
+        )
         const data = await res.json().catch(() => null)
         if (!res.ok) {
           throw new Error(
@@ -125,6 +131,7 @@ export default function DashboardPage() {
     }
 
     setUploading(true)
+    setUploadStatus('Analyzing report...')
     setUploadError('')
     setDemoMessage('')
 
@@ -136,11 +143,15 @@ export default function DashboardPage() {
       }
 
       const headers = token ? { Authorization: `Bearer ${token}` } : {}
-      const response = await fetch(`${API_URL}/upload`, {
-        method: 'POST',
-        headers,
-        body: formData,
-      })
+      const response = await fetchWithRetry(
+        `${API_URL}/upload`,
+        {
+          method: 'POST',
+          headers,
+          body: formData,
+        },
+        { timeoutMs: 60000, onRetry: (msg) => setUploadStatus(msg) }
+      )
 
       const payload = await response.json().catch(() => null)
       if (!response.ok) {
@@ -162,6 +173,7 @@ export default function DashboardPage() {
       )
     } finally {
       setUploading(false)
+      setUploadStatus('')
     }
   }
 
@@ -180,7 +192,7 @@ export default function DashboardPage() {
   const showHistoryPanel = Boolean(user) || visibleReports.length > 0
 
   return (
-    <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-8 space-y-6">
+    <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-8 space-y-6">
       {/* Page Title & Quick Actions */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
@@ -424,7 +436,7 @@ export default function DashboardPage() {
               {uploading && (
                 <span className="h-4 w-4 rounded-full border-2 border-white/40 border-t-white animate-spin" />
               )}
-              {uploading ? 'Analyzing report...' : 'Analyze Report'}
+              {uploading ? uploadStatus || 'Analyzing report...' : 'Analyze Report'}
             </button>
           </form>
         </section>
