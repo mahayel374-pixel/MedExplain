@@ -4,10 +4,22 @@ import DoctorPrepCard, {
   buildDoctorQuestions,
 } from '../components/DoctorPrepCard.jsx'
 import GlossaryModal from '../components/GlossaryModal.jsx'
+import RangeBar from '../components/RangeBar.jsx'
 import StatusPill from '../components/StatusPill.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { API_URL, formatDisplayValue } from '../utils/formatters.js'
 import { getText } from '../utils/i18n.js'
+
+function publisherBadgeClass(publisher = '') {
+  const pub = publisher.toLowerCase()
+  if (pub.includes('medlineplus'))
+    return 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100'
+  if (pub.includes('nih'))
+    return 'bg-cyan-50 text-cyan-800 border-cyan-200 hover:bg-cyan-100'
+  if (pub.includes('who'))
+    return 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+  return 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+}
 
 export default function ReportDetailPage() {
   const { id } = useParams()
@@ -51,6 +63,7 @@ export default function ReportDetailPage() {
   const [question, setQuestion] = useState('')
   const [chatHistory, setChatHistory] = useState([])
   const [chatLoading, setChatLoading] = useState(false)
+  const [chatTranslating, setChatTranslating] = useState(false)
   const [chatError, setChatError] = useState('')
   const [isRecording, setIsRecording] = useState(false)
   const [isTranscribing, setIsTranscribing] = useState(false)
@@ -143,6 +156,56 @@ export default function ReportDetailPage() {
     }
   }, [language, report, teluguData, translating, trendNote])
 
+  // Seamlessly translate existing assistant chat replies whenever English <-> Telugu is toggled
+  useEffect(() => {
+    const field = language === 'te' ? 'contentTe' : 'contentEn'
+    const missing = chatHistory
+      .map((msg, idx) => ({ msg, idx }))
+      .filter(({ msg }) => msg.role === 'assistant' && !msg[field])
+
+    if (!missing.length || chatTranslating) return
+    let cancelled = false
+
+    const translateExistingReplies = async () => {
+      setChatTranslating(true)
+      try {
+        const sourceTexts = missing.map(({ msg }) => msg.content)
+        const response = await fetch(`${API_URL}/translate-messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: sourceTexts,
+            target_language: language,
+          }),
+        })
+        const payload = await response.json().catch(() => null)
+        if (!response.ok || !Array.isArray(payload?.messages)) return
+        if (cancelled) return
+
+        setChatHistory((prev) =>
+          prev.map((msg, idx) => {
+            const matchIdx = missing.findIndex((m) => m.idx === idx)
+            if (matchIdx === -1) return msg
+            const translatedText = payload.messages[matchIdx] || msg.content
+            return {
+              ...msg,
+              [field]: translatedText,
+            }
+          })
+        )
+      } catch {
+        // Non-blocking: original reply remains visible if translation endpoint unavailable
+      } finally {
+        if (!cancelled) setChatTranslating(false)
+      }
+    }
+
+    translateExistingReplies()
+    return () => {
+      cancelled = true
+    }
+  }, [language, chatHistory, chatTranslating])
+
   useEffect(() => {
     return () => {
       if (audioUrl) URL.revokeObjectURL(audioUrl)
@@ -179,7 +242,9 @@ export default function ReportDetailPage() {
   const parameters = report.parameters || []
   const rawSummary = report.summary || []
   const displaySummary =
-    language === 'te' && Array.isArray(teluguData?.summary) && teluguData.summary.length > 0
+    language === 'te' &&
+    Array.isArray(teluguData?.summary) &&
+    teluguData.summary.length > 0
       ? teluguData.summary
       : rawSummary
   const displayReportType =
@@ -199,7 +264,9 @@ export default function ReportDetailPage() {
         )
       }
     } else {
-      lines.push('No numeric lab values were extracted from this uploaded file yet.')
+      lines.push(
+        'No numeric lab values were extracted from this uploaded file yet.'
+      )
     }
     return lines.join('\n')
   }
@@ -287,7 +354,7 @@ export default function ReportDetailPage() {
             manually_verified: true,
           }
       updateReportInState(id, updatedReport)
-      setTeluguData(null) // Refresh Telugu translation if user switches/stays in TE
+      setTeluguData(null)
       setIsEditingParams(false)
     } catch (err) {
       setEditError(err.message || 'Could not verify parameters.')
@@ -366,9 +433,8 @@ export default function ReportDetailPage() {
     }
   }
 
-  const handleSendQuestion = async (event) => {
-    event.preventDefault()
-    const trimmed = question.trim()
+  const submitQuestion = async (rawText) => {
+    const trimmed = (rawText || '').trim()
     if (!trimmed || chatLoading) return
 
     const userMessage = { role: 'user', content: trimmed }
@@ -398,13 +464,18 @@ export default function ReportDetailPage() {
         throw new Error(payload?.detail || `Chat failed (${response.status}).`)
       }
 
+      const replyLang = payload.language || language
+      const replyText = payload.answer || 'No response returned.'
       setChatHistory([
         ...nextHistory,
         {
           role: 'assistant',
-          content: payload.answer || 'No response returned.',
+          content: replyText,
+          contentEn: replyLang === 'en' ? replyText : undefined,
+          contentTe: replyLang === 'te' ? replyText : undefined,
           sources: payload.sources || [],
-          language: payload.language || language,
+          source_details: payload.source_details || [],
+          language: replyLang,
         },
       ])
     } catch (err) {
@@ -412,6 +483,11 @@ export default function ReportDetailPage() {
     } finally {
       setChatLoading(false)
     }
+  }
+
+  const handleSendQuestion = (event) => {
+    event.preventDefault()
+    submitQuestion(question)
   }
 
   const handleToggleRecording = async () => {
@@ -615,7 +691,7 @@ export default function ReportDetailPage() {
         </section>
       )}
 
-      {/* Test Parameters Table + Manual Edit / Verification */}
+      {/* Test Parameters Table with Visual Range Bars + Manual Edit / Verification */}
       <section className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -736,6 +812,7 @@ export default function ReportDetailPage() {
                   <th className="px-6 py-3">{t.colParam}</th>
                   <th className="px-6 py-3">{t.colValue}</th>
                   <th className="px-6 py-3">{t.colRange}</th>
+                  <th className="px-6 py-3">{t.colVisual}</th>
                   <th className="px-6 py-3">{t.colStatus}</th>
                 </tr>
               </thead>
@@ -757,11 +834,18 @@ export default function ReportDetailPage() {
                           : param.test_name}
                       </button>
                     </td>
-                    <td className="px-6 py-3.5 text-slate-800 whitespace-nowrap font-medium">
+                    <td className="px-6 py-3.5 text-slate-800 whitespace-nowrap font-semibold">
                       {formatDisplayValue(param.value, param.unit)}
                     </td>
                     <td className="px-6 py-3.5 text-slate-600 whitespace-nowrap">
                       {param.ref_range || t.notStated}
+                    </td>
+                    <td className="px-6 py-3.5">
+                      <RangeBar
+                        value={param.value}
+                        refRange={param.ref_range}
+                        status={param.status}
+                      />
                     </td>
                     <td className="px-6 py-3.5 whitespace-nowrap">
                       <StatusPill status={param.status} language={language} />
@@ -802,7 +886,7 @@ export default function ReportDetailPage() {
         </section>
       )}
 
-      {/* Interactive RAG Chatbot */}
+      {/* Interactive RAG Chatbot with Trusted Citations & Seamless Language Switch */}
       <section className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -813,50 +897,106 @@ export default function ReportDetailPage() {
               {t.chatbotSubtitle} ({language === 'te' ? 'తెలుగు' : 'English'})
             </p>
           </div>
-          <span className="text-xs font-medium text-slate-500">
-            {report.rag_indexed ? t.faissActive : t.glossaryFallbackActive}
-          </span>
+          <div className="flex items-center gap-2">
+            {chatTranslating && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 border border-teal-200 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800">
+                <span className="h-2.5 w-2.5 rounded-full border-2 border-teal-300 border-t-teal-700 animate-spin" />
+                {t.translatingChat}
+              </span>
+            )}
+            <span className="text-xs font-medium text-slate-500">
+              {report.rag_indexed ? t.faissActive : t.glossaryFallbackActive}
+            </span>
+          </div>
         </div>
 
         <div className="p-6 space-y-4">
-          <div className="max-h-80 overflow-y-auto space-y-3 rounded-xl bg-slate-50 border border-slate-200 p-4">
+          <div className="max-h-96 overflow-y-auto space-y-3 rounded-xl bg-slate-50 border border-slate-200 p-4">
             {chatHistory.length === 0 ? (
-              <p className="text-sm text-slate-500 text-center py-6">
-                {t.chatbotEmpty}
-              </p>
+              <div className="py-5 text-center space-y-4">
+                <p className="text-sm text-slate-500">{t.chatbotEmpty}</p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {t.starterPrompts.map((promptText) => (
+                    <button
+                      key={promptText}
+                      type="button"
+                      onClick={() => submitQuestion(promptText)}
+                      className="rounded-full border border-teal-200 bg-white px-3.5 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-50 transition-colors cursor-pointer"
+                    >
+                      {promptText}
+                    </button>
+                  ))}
+                </div>
+              </div>
             ) : (
-              chatHistory.map((msg, idx) => (
-                <div
-                  key={idx}
-                  className={`flex ${
-                    msg.role === 'user' ? 'justify-end' : 'justify-start'
-                  }`}
-                >
+              chatHistory.map((msg, idx) => {
+                const displayContent =
+                  msg.role === 'assistant'
+                    ? language === 'te'
+                      ? msg.contentTe || msg.content
+                      : msg.contentEn || msg.content
+                    : msg.content
+
+                const details =
+                  Array.isArray(msg.source_details) &&
+                  msg.source_details.length > 0
+                    ? msg.source_details
+                    : (msg.sources || []).map((label) => ({
+                        label,
+                        publisher: label.includes(':')
+                          ? label.split(':')[0]
+                          : 'Reference',
+                        title: label,
+                        url: '',
+                      }))
+
+                return (
                   <div
-                    className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
-                      msg.role === 'user'
-                        ? 'bg-teal-600 text-white'
-                        : 'bg-white border border-slate-200 text-slate-800 shadow-xs'
+                    key={idx}
+                    className={`flex ${
+                      msg.role === 'user' ? 'justify-end' : 'justify-start'
                     }`}
                   >
-                    <p className="whitespace-pre-wrap">{msg.content}</p>
-                    {msg.role === 'assistant' &&
-                      Array.isArray(msg.sources) &&
-                      msg.sources.length > 0 && (
-                        <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap gap-1.5">
-                          {msg.sources.map((src, sIdx) => (
-                            <span
-                              key={sIdx}
-                              className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600"
-                            >
-                              {src}
-                            </span>
-                          ))}
+                    <div
+                      className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                        msg.role === 'user'
+                          ? 'bg-teal-600 text-white'
+                          : 'bg-white border border-slate-200 text-slate-800 shadow-xs'
+                      }`}
+                    >
+                      <p className="whitespace-pre-wrap">{displayContent}</p>
+                      {msg.role === 'assistant' && details.length > 0 && (
+                        <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                            {t.sourcesLabel}:
+                          </span>
+                          {details.map((src, sIdx) =>
+                            src.url ? (
+                              <a
+                                key={sIdx}
+                                href={src.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={src.title || src.label}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${publisherBadgeClass(src.publisher)}`}
+                              >
+                                {src.label} ↗
+                              </a>
+                            ) : (
+                              <span
+                                key={sIdx}
+                                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${publisherBadgeClass(src.publisher)}`}
+                              >
+                                {src.label}
+                              </span>
+                            )
+                          )}
                         </div>
                       )}
+                    </div>
                   </div>
-                </div>
-              ))
+                )
+              })
             )}
 
             {chatLoading && (

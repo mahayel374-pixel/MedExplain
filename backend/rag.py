@@ -2,126 +2,234 @@ import os
 import re
 from typing import Any, Optional
 
-import faiss
 import numpy as np
 
 DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
-# Lightweight curated medical education knowledge base (educational only, non-diagnostic).
+# Curated medical education knowledge base with authoritative public references
+# (MedlinePlus / NLM, NIH Office of Dietary Supplements, WHO). Educational only.
 MEDICAL_KNOWLEDGE_BASE: list[dict[str, str]] = [
     {
-        "source": "Medical Glossary: Hemoglobin",
+        "source": "MedlinePlus: Hemoglobin Test",
+        "publisher": "MedlinePlus",
+        "title": "Hemoglobin Test",
+        "url": "https://medlineplus.gov/lab-tests/hemoglobin-test/",
         "text": "Hemoglobin (Hb) is an iron-rich protein inside red blood cells that carries oxygen from the lungs to the rest of the body and returns carbon dioxide to the lungs.",
     },
     {
-        "source": "Medical Glossary: WBC",
+        "source": "WHO: Anaemia Fact Sheet",
+        "publisher": "WHO",
+        "title": "Anaemia Fact Sheet",
+        "url": "https://www.who.int/news-room/fact-sheets/detail/anaemia",
+        "text": "Low hemoglobin or red blood cell counts reduce oxygen-carrying capacity. Nutritional factors such as iron, folate, or vitamin B12 intake commonly affect hemoglobin levels, which a doctor evaluates alongside symptoms.",
+    },
+    {
+        "source": "MedlinePlus: Complete Blood Count (CBC) — WBC",
+        "publisher": "MedlinePlus",
+        "title": "Complete Blood Count (CBC)",
+        "url": "https://medlineplus.gov/lab-tests/complete-blood-count-cbc/",
         "text": "WBC (White Blood Cell count / Total Leukocyte Count) measures immune cells that help the body defend against infections and inflammation.",
     },
     {
-        "source": "Medical Glossary: Platelets",
+        "source": "MedlinePlus: Complete Blood Count (CBC) — Platelets",
+        "publisher": "MedlinePlus",
+        "title": "Complete Blood Count (CBC)",
+        "url": "https://medlineplus.gov/lab-tests/complete-blood-count-cbc/",
         "text": "Platelets (Thrombocytes) are small blood cell fragments that help blood clot properly and slow bleeding after an injury.",
     },
     {
-        "source": "Medical Glossary: RBC",
+        "source": "MedlinePlus: Complete Blood Count (CBC) — RBC",
+        "publisher": "MedlinePlus",
+        "title": "Complete Blood Count (CBC)",
+        "url": "https://medlineplus.gov/lab-tests/complete-blood-count-cbc/",
         "text": "RBC (Red Blood Cell count) measures the number of red blood cells carrying oxygen throughout the body. Reference ranges vary slightly by lab, age, and sex.",
     },
     {
-        "source": "Medical Glossary: Fasting Glucose",
+        "source": "MedlinePlus: Blood Glucose Test (Fasting Glucose)",
+        "publisher": "MedlinePlus",
+        "title": "Blood Glucose Test",
+        "url": "https://medlineplus.gov/lab-tests/blood-glucose-test/",
         "text": "Fasting Glucose (Fasting Blood Sugar / FBS) measures the amount of sugar in the blood after going without food for about 8 to 12 hours, reflecting baseline blood sugar regulation.",
     },
     {
-        "source": "Medical Glossary: HbA1c",
+        "source": "MedlinePlus: Hemoglobin A1C (HbA1c) Test",
+        "publisher": "MedlinePlus",
+        "title": "Hemoglobin A1C (HbA1c) Test",
+        "url": "https://medlineplus.gov/lab-tests/hemoglobin-a1c-hba1c-test/",
         "text": "HbA1c (Glycated Hemoglobin) estimates average blood sugar levels over the past 2 to 3 months by measuring glucose attached to hemoglobin in red blood cells.",
     },
     {
-        "source": "Medical Glossary: Total Cholesterol",
+        "source": "WHO: Diabetes Fact Sheet",
+        "publisher": "WHO",
+        "title": "Diabetes Fact Sheet",
+        "url": "https://www.who.int/news-room/fact-sheets/detail/diabetes",
+        "text": "Long-term blood glucose balance is supported by a balanced diet, regular physical activity, and routine medical checkups. Only a qualified clinician can diagnose diabetes.",
+    },
+    {
+        "source": "MedlinePlus: Cholesterol Levels (Total Cholesterol)",
+        "publisher": "MedlinePlus",
+        "title": "Cholesterol Levels",
+        "url": "https://medlineplus.gov/lab-tests/cholesterol-levels/",
         "text": "Total Cholesterol represents the combined amount of LDL, HDL, and a portion of triglycerides in the blood. Labs interpret it alongside the full lipid panel and personal history.",
     },
     {
-        "source": "Medical Glossary: LDL",
+        "source": "MedlinePlus: Cholesterol Levels (LDL)",
+        "publisher": "MedlinePlus",
+        "title": "Cholesterol Levels",
+        "url": "https://medlineplus.gov/lab-tests/cholesterol-levels/",
         "text": "LDL (Low-Density Lipoprotein) is often called 'bad cholesterol' because higher amounts over time can contribute to fatty buildup in blood vessel walls.",
     },
     {
-        "source": "Medical Glossary: HDL",
+        "source": "MedlinePlus: Cholesterol Levels (HDL)",
+        "publisher": "MedlinePlus",
+        "title": "Cholesterol Levels",
+        "url": "https://medlineplus.gov/lab-tests/cholesterol-levels/",
         "text": "HDL (High-Density Lipoprotein) is often called 'good cholesterol' because it helps carry extra cholesterol from the bloodstream back to the liver.",
     },
     {
-        "source": "Medical Glossary: Triglycerides",
+        "source": "MedlinePlus: Cholesterol Levels (Triglycerides)",
+        "publisher": "MedlinePlus",
+        "title": "Cholesterol Levels",
+        "url": "https://medlineplus.gov/lab-tests/cholesterol-levels/",
         "text": "Triglycerides are a type of fat stored in the blood for energy. Levels can rise after meals and are influenced by diet, activity, and overall metabolism.",
     },
     {
-        "source": "Medical Glossary: TSH",
+        "source": "WHO: Healthy Diet Fact Sheet",
+        "publisher": "WHO",
+        "title": "Healthy Diet Fact Sheet",
+        "url": "https://www.who.int/news-room/fact-sheets/detail/healthy-diet",
+        "text": "A healthy diet emphasizes fruits, vegetables, legumes, nuts, and whole grains while limiting free sugars, excess salt, and saturated fats to support heart and metabolic health.",
+    },
+    {
+        "source": "MedlinePlus: TSH Test",
+        "publisher": "MedlinePlus",
+        "title": "TSH (Thyroid-Stimulating Hormone) Test",
+        "url": "https://medlineplus.gov/lab-tests/tsh-thyroid-stimulating-hormone-test/",
         "text": "TSH (Thyroid-Stimulating Hormone) is produced by the pituitary gland to signal the thyroid gland how much thyroid hormone to make.",
     },
     {
-        "source": "Medical Glossary: T3",
+        "source": "MedlinePlus: Triiodothyronine (T3) Tests",
+        "publisher": "MedlinePlus",
+        "title": "Triiodothyronine (T3) Tests",
+        "url": "https://medlineplus.gov/lab-tests/triiodothyronine-t3-tests/",
         "text": "T3 (Triiodothyronine) is an active thyroid hormone that helps regulate metabolism, heart rate, temperature, and energy use.",
     },
     {
-        "source": "Medical Glossary: T4",
+        "source": "MedlinePlus: Thyroxine (T4) Test",
+        "publisher": "MedlinePlus",
+        "title": "Thyroxine (T4) Test",
+        "url": "https://medlineplus.gov/lab-tests/thyroxine-t4-test/",
         "text": "T4 (Thyroxine) is the main hormone produced by the thyroid gland. The body converts T4 into T3 as needed to regulate metabolism.",
     },
     {
-        "source": "Medical Glossary: Creatinine",
+        "source": "MedlinePlus: Creatinine Test",
+        "publisher": "MedlinePlus",
+        "title": "Creatinine Test",
+        "url": "https://medlineplus.gov/lab-tests/creatinine-test/",
         "text": "Creatinine is a natural waste product from normal muscle activity that the kidneys filter out of the blood. Blood levels help doctors evaluate kidney filtration.",
     },
     {
-        "source": "Medical Glossary: Urea",
+        "source": "MedlinePlus: BUN / Urea Test",
+        "publisher": "MedlinePlus",
+        "title": "BUN (Blood Urea Nitrogen)",
+        "url": "https://medlineplus.gov/lab-tests/bun-blood-urea-nitrogen/",
         "text": "Urea (Blood Urea Nitrogen / BUN) is a waste product formed when the body breaks down protein and is removed by the kidneys. Hydration and diet can influence it.",
     },
     {
-        "source": "Medical Glossary: SGPT/ALT",
+        "source": "MedlinePlus: SGPT/ALT Blood Test",
+        "publisher": "MedlinePlus",
+        "title": "ALT Blood Test",
+        "url": "https://medlineplus.gov/lab-tests/alt-blood-test/",
         "text": "SGPT / ALT (Alanine Aminotransferase) is an enzyme found primarily in the liver. Doctors review it with other liver markers to understand liver cell health.",
     },
     {
-        "source": "Medical Glossary: SGOT/AST",
+        "source": "MedlinePlus: SGOT/AST Test",
+        "publisher": "MedlinePlus",
+        "title": "AST Test",
+        "url": "https://medlineplus.gov/lab-tests/ast-test/",
         "text": "SGOT / AST (Aspartate Aminotransferase) is an enzyme present in the liver as well as muscle and other tissues. It is typically interpreted alongside ALT and clinical context.",
     },
     {
-        "source": "Medical Glossary: Vitamin D",
+        "source": "NIH ODS: Vitamin D",
+        "publisher": "NIH",
+        "title": "Vitamin D Consumer Fact Sheet",
+        "url": "https://ods.od.nih.gov/factsheets/VitaminD-Consumer/",
         "text": "Vitamin D (25-hydroxyvitamin D) supports bone strength, calcium absorption, muscle function, and immune health. Sunlight exposure and diet affect its levels.",
     },
     {
-        "source": "Medical Glossary: Vitamin B12",
+        "source": "NIH ODS: Vitamin B12",
+        "publisher": "NIH",
+        "title": "Vitamin B12 Consumer Fact Sheet",
+        "url": "https://ods.od.nih.gov/factsheets/VitaminB12-Consumer/",
         "text": "Vitamin B12 helps keep nerve cells healthy and supports red blood cell formation and DNA production. It is commonly obtained from animal foods or fortified sources.",
     },
     {
-        "source": "Prescription Glossary: OD",
+        "source": "MedlinePlus Prescription Glossary: OD",
+        "publisher": "MedlinePlus",
+        "title": "Understanding Prescriptions",
+        "url": "https://medlineplus.gov/druginformation.html",
         "text": "OD means 'once daily' (every 24 hours). Follow the exact timing prescribed by your doctor or pharmacist.",
     },
     {
-        "source": "Prescription Glossary: BD",
+        "source": "MedlinePlus Prescription Glossary: BD",
+        "publisher": "MedlinePlus",
+        "title": "Understanding Prescriptions",
+        "url": "https://medlineplus.gov/druginformation.html",
         "text": "BD means 'twice daily' (two times a day). Always confirm spacing with your doctor or pharmacist.",
     },
     {
-        "source": "Prescription Glossary: TID",
+        "source": "MedlinePlus Prescription Glossary: TID",
+        "publisher": "MedlinePlus",
+        "title": "Understanding Prescriptions",
+        "url": "https://medlineplus.gov/druginformation.html",
         "text": "TID means 'three times daily'. Never change dosing frequency without consulting your doctor.",
     },
     {
-        "source": "Prescription Glossary: QID",
+        "source": "MedlinePlus Prescription Glossary: QID",
+        "publisher": "MedlinePlus",
+        "title": "Understanding Prescriptions",
+        "url": "https://medlineplus.gov/druginformation.html",
         "text": "QID means 'four times daily'. Ask your pharmacist for a simple schedule if needed.",
     },
     {
-        "source": "Prescription Glossary: AC",
+        "source": "MedlinePlus Prescription Glossary: AC",
+        "publisher": "MedlinePlus",
+        "title": "Understanding Prescriptions",
+        "url": "https://medlineplus.gov/druginformation.html",
         "text": "AC stands for 'before meals' (ante cibum), meaning taken before eating food as directed by your prescriber.",
     },
     {
-        "source": "Prescription Glossary: PC",
+        "source": "MedlinePlus Prescription Glossary: PC",
+        "publisher": "MedlinePlus",
+        "title": "Understanding Prescriptions",
+        "url": "https://medlineplus.gov/druginformation.html",
         "text": "PC stands for 'after meals' (post cibum), meaning taken after eating food as directed by your prescriber.",
     },
     {
-        "source": "Prescription Glossary: HS",
+        "source": "MedlinePlus Prescription Glossary: HS",
+        "publisher": "MedlinePlus",
+        "title": "Understanding Prescriptions",
+        "url": "https://medlineplus.gov/druginformation.html",
         "text": "HS stands for 'at bedtime' (hora somni), meaning taken before going to sleep.",
     },
     {
-        "source": "Prescription Glossary: SOS",
+        "source": "MedlinePlus Prescription Glossary: SOS",
+        "publisher": "MedlinePlus",
+        "title": "Understanding Prescriptions",
+        "url": "https://medlineplus.gov/druginformation.html",
         "text": "SOS means 'as needed' (only if required), used for symptoms specified by your doctor.",
     },
 ]
 
 _embedding_model: Any = None
-_kb_index: Optional[faiss.IndexFlatIP] = None
+_kb_index: Any = None
 _report_stores: dict[str, dict[str, Any]] = {}
+
+
+def _get_faiss() -> Any:
+    import faiss
+
+    return faiss
 
 
 def _get_embedding_model() -> Any:
@@ -130,7 +238,10 @@ def _get_embedding_model() -> Any:
     if _embedding_model is None:
         from sentence_transformers import SentenceTransformer
 
-        model_name = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL).strip() or DEFAULT_EMBEDDING_MODEL
+        model_name = (
+            os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL).strip()
+            or DEFAULT_EMBEDDING_MODEL
+        )
         _embedding_model = SentenceTransformer(model_name)
     return _embedding_model
 
@@ -142,7 +253,7 @@ def _embed_texts(texts: list[str]) -> np.ndarray:
     vectors = np.ascontiguousarray(np.asarray(raw, dtype=np.float32))
     if vectors.ndim == 1:
         vectors = vectors.reshape(1, -1)
-    faiss.normalize_L2(vectors)
+    _get_faiss().normalize_L2(vectors)
     return vectors
 
 
@@ -168,12 +279,12 @@ def chunk_text(text: str, chunk_size: int = 500, overlap: int = 80) -> list[str]
     return chunks
 
 
-def _ensure_kb_index() -> faiss.IndexFlatIP:
+def _ensure_kb_index() -> Any:
     global _kb_index
     if _kb_index is None:
         texts = [entry["text"] for entry in MEDICAL_KNOWLEDGE_BASE]
         vectors = _embed_texts(texts)
-        index = faiss.IndexFlatIP(vectors.shape[1])
+        index = _get_faiss().IndexFlatIP(vectors.shape[1])
         index.add(vectors)
         _kb_index = index
     return _kb_index
@@ -201,14 +312,20 @@ def index_report(
         return 0
 
     vectors = _embed_texts(chunks)
-    index = faiss.IndexFlatIP(vectors.shape[1])
+    index = _get_faiss().IndexFlatIP(vectors.shape[1])
     index.add(vectors)
 
     _report_stores[report_id] = {
         "index": index,
         "owner_id": owner_id,
         "docs": [
-            {"source": f"Uploaded Report (Section {idx + 1})", "text": chunk}
+            {
+                "source": f"Uploaded Report (Section {idx + 1})",
+                "publisher": "Uploaded Report",
+                "title": f"Section {idx + 1}",
+                "url": "",
+                "text": chunk,
+            }
             for idx, chunk in enumerate(chunks)
         ],
     }
@@ -239,7 +356,6 @@ def retrieve_glossary_fallback(query: str, top_k: int = 3) -> list[dict[str, Any
         haystack = f"{entry['source']} {entry['text']}".lower()
         hay_tokens = set(re.findall(r"[a-z0-9]+", haystack))
         overlap = len(tokens & hay_tokens)
-        # Small boost when a term appears directly inside the source label
         source_tokens = set(re.findall(r"[a-z0-9]+", entry["source"].lower()))
         source_hits = len(tokens & source_tokens)
         total = overlap + source_hits * 2
@@ -248,6 +364,9 @@ def retrieve_glossary_fallback(query: str, top_k: int = 3) -> list[dict[str, Any
                 {
                     "text": entry["text"],
                     "source": entry["source"],
+                    "publisher": entry["publisher"],
+                    "title": entry["title"],
+                    "url": entry["url"],
                     "score": float(total),
                 }
             )
@@ -288,13 +407,16 @@ def retrieve_context(
                     {
                         "text": entry["text"],
                         "source": entry["source"],
+                        "publisher": entry["publisher"],
+                        "title": entry["title"],
+                        "url": entry["url"],
                         "score": float(score),
                     }
                 )
 
     if report_id and report_id in _report_stores:
         store = _report_stores[report_id]
-        rep_index: faiss.IndexFlatIP = store["index"]
+        rep_index: Any = store["index"]
         rep_docs: list[dict[str, str]] = store["docs"]
         rep_k = min(top_k, rep_index.ntotal)
         if rep_k > 0:
@@ -306,6 +428,9 @@ def retrieve_context(
                         {
                             "text": entry["text"],
                             "source": entry["source"],
+                            "publisher": entry.get("publisher", "Uploaded Report"),
+                            "title": entry.get("title", entry["source"]),
+                            "url": entry.get("url", ""),
                             "score": float(score),
                         }
                     )

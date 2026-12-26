@@ -163,6 +163,11 @@ class TranslateRequest(BaseModel):
     trend_note: Optional[str] = None
 
 
+class TranslateMessagesRequest(BaseModel):
+    messages: list[str]
+    target_language: str = "te"
+
+
 class SpeakRequest(BaseModel):
     text: str
     language: str = "en"
@@ -926,6 +931,212 @@ def translate_report(request: TranslateRequest):
     }
 
 
+@app.post("/translate-messages")
+def translate_messages(request: TranslateMessagesRequest):
+    """Translate an array of chat replies between English and Telugu with PII redaction."""
+    target = "te" if (request.target_language or "").strip().lower() == "te" else "en"
+    clean_msgs = [redact_pii(str(m)) for m in (request.messages or [])]
+    if not clean_msgs:
+        return {"target_language": target, "messages": []}
+
+    lang_instruction = (
+        "natural, simple Telugu script (తెలుగు) using everyday words (keeping short medical acronyms like Hemoglobin, LDL, TSH recognizable)"
+        if target == "te"
+        else "clear, simple, calm patient-friendly English"
+    )
+
+    model = os.getenv("GROQ_MODEL", GROQ_MODEL).strip() or "openai/gpt-oss-20b"
+    client = _get_groq_client()
+
+    try:
+        completion = client.chat.completions.create(
+            model=model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        f"Translate each item in the JSON array 'messages' into {lang_instruction}. "
+                        "Educational support only — never diagnose or change doses. "
+                        "Preserve numbers, units, and source citations. Do not include PII. "
+                        'Return ONLY valid JSON: {"messages": ["..."]}.'
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps({"messages": clean_msgs}, ensure_ascii=False),
+                },
+            ],
+            temperature=0.2,
+            response_format={"type": "json_object"},
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to translate chat messages ({type(exc).__name__}).",
+        ) from exc
+
+    raw = completion.choices[0].message.content or ""
+    try:
+        parsed = _parse_json_response(raw)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Translation model returned invalid JSON.",
+        ) from exc
+
+    translated = [redact_pii(str(m).strip()) for m in (parsed.get("messages") or [])]
+    if len(translated) != len(clean_msgs):
+        # Preserve original order if model count drifts
+        translated = [
+            translated[i] if i < len(translated) and translated[i] else clean_msgs[i]
+            for i in range(len(clean_msgs))
+        ]
+    return {"target_language": target, "messages": translated}
+
+
+@app.post("/reports/demo", status_code=201)
+def seed_demo_reports(
+    profile_id: str = Query(...),
+    authorization: Optional[str] = Header(default=None),
+):
+    """Seed two realistic sample lab reports across two dates for faculty/reviewer demos."""
+    user = _require_user(authorization)
+    profile = db.get_profile_for_user(user["id"], profile_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Selected profile not found.")
+
+    demo_reports = [
+        {
+            "report_id": f"demo-{uuid.uuid4().hex[:10]}",
+            "report_type": "CBC & Metabolic Panel (Demo)",
+            "report_date": "2026-06-15",
+            "parameters": [
+                {
+                    "test_name": "Hemoglobin",
+                    "value": "11.4",
+                    "unit": "g/dL",
+                    "ref_range": "13.0 - 17.0",
+                    "status": "Low",
+                    "simple_explanation": "Hemoglobin carries oxygen in red blood cells. This reading is below the lab range printed on the report.",
+                    "glossary_tip": "Think of hemoglobin like tiny delivery trucks carrying oxygen to your organs.",
+                },
+                {
+                    "test_name": "Fasting Glucose",
+                    "value": "108",
+                    "unit": "mg/dL",
+                    "ref_range": "70 - 99",
+                    "status": "High",
+                    "simple_explanation": "Fasting glucose measures blood sugar after 8–12 hours without food.",
+                    "glossary_tip": "It captures your baseline fuel gauge before breakfast.",
+                },
+                {
+                    "test_name": "LDL Cholesterol",
+                    "value": "142",
+                    "unit": "mg/dL",
+                    "ref_range": "< 100",
+                    "status": "High",
+                    "simple_explanation": "LDL is commonly called 'bad cholesterol' because high amounts over time can build up in blood vessels.",
+                    "glossary_tip": "Remember L for 'Low is better'.",
+                },
+                {
+                    "test_name": "TSH",
+                    "value": "2.6",
+                    "unit": "uIU/mL",
+                    "ref_range": "0.4 - 4.0",
+                    "status": "Normal",
+                    "simple_explanation": "TSH signals your thyroid gland how much hormone to release.",
+                    "glossary_tip": "Think of TSH as the thermostat for your thyroid.",
+                },
+                {
+                    "test_name": "Vitamin D",
+                    "value": "21",
+                    "unit": "ng/mL",
+                    "ref_range": "30 - 100",
+                    "status": "Low",
+                    "simple_explanation": "Vitamin D helps absorb calcium and supports bone, muscle, and immune health.",
+                    "glossary_tip": "Often called the sunshine vitamin.",
+                },
+            ],
+            "prescription_codes": decode_prescription_shorthand("Tab Iron OD PC  Cap Vit D3 HS"),
+            "summary": [
+                "Hemoglobin (11.4 g/dL) and Vitamin D (21 ng/mL) are listed below their lab reference ranges.",
+                "Fasting Glucose (108 mg/dL) and LDL Cholesterol (142 mg/dL) are above the printed reference ranges.",
+                "TSH (2.6 uIU/mL) is within the listed lab range.",
+                "Please consult a qualified healthcare professional to discuss these demo values.",
+            ],
+            "source_type": "pdf",
+            "pii_redacted": True,
+            "rag_indexed": False,
+        },
+        {
+            "report_id": f"demo-{uuid.uuid4().hex[:10]}",
+            "report_type": "CBC & Metabolic Panel (Demo)",
+            "report_date": "2026-12-20",
+            "parameters": [
+                {
+                    "test_name": "Hemoglobin",
+                    "value": "13.6",
+                    "unit": "g/dL",
+                    "ref_range": "13.0 - 17.0",
+                    "status": "Normal",
+                    "simple_explanation": "Hemoglobin carries oxygen in red blood cells and is within the printed reference range.",
+                    "glossary_tip": "Think of hemoglobin like tiny delivery trucks carrying oxygen to your organs.",
+                },
+                {
+                    "test_name": "Fasting Glucose",
+                    "value": "94",
+                    "unit": "mg/dL",
+                    "ref_range": "70 - 99",
+                    "status": "Normal",
+                    "simple_explanation": "Fasting glucose measures blood sugar after 8–12 hours without food.",
+                    "glossary_tip": "It captures your baseline fuel gauge before breakfast.",
+                },
+                {
+                    "test_name": "LDL Cholesterol",
+                    "value": "118",
+                    "unit": "mg/dL",
+                    "ref_range": "< 100",
+                    "status": "High",
+                    "simple_explanation": "LDL is lower than June but still slightly above the printed target (< 100 mg/dL).",
+                    "glossary_tip": "Remember L for 'Low is better'.",
+                },
+                {
+                    "test_name": "TSH",
+                    "value": "2.4",
+                    "unit": "uIU/mL",
+                    "ref_range": "0.4 - 4.0",
+                    "status": "Normal",
+                    "simple_explanation": "TSH signals your thyroid gland how much hormone to release.",
+                    "glossary_tip": "Think of TSH as the thermostat for your thyroid.",
+                },
+                {
+                    "test_name": "Vitamin D",
+                    "value": "34",
+                    "unit": "ng/mL",
+                    "ref_range": "30 - 100",
+                    "status": "Normal",
+                    "simple_explanation": "Vitamin D helps absorb calcium and supports bone, muscle, and immune health.",
+                    "glossary_tip": "Often called the sunshine vitamin.",
+                },
+            ],
+            "prescription_codes": decode_prescription_shorthand("Tab Multivitamin OD PC"),
+            "summary": [
+                "Hemoglobin (13.6 g/dL), Fasting Glucose (94 mg/dL), TSH (2.4 uIU/mL), and Vitamin D (34 ng/mL) are within their printed lab ranges.",
+                "LDL Cholesterol (118 mg/dL) improved from June (142 mg/dL) but remains above the printed lab target (< 100 mg/dL).",
+                "Please consult a qualified healthcare professional to review your progress.",
+            ],
+            "source_type": "pdf",
+            "pii_redacted": True,
+            "rag_indexed": False,
+        },
+    ]
+
+    saved = [
+        db.save_report(user["id"], profile_id, r) for r in demo_reports
+    ]
+    return {"reports": saved}
+
+
 @app.post("/chat")
 def chat(
     request: ChatRequest,
@@ -963,11 +1174,20 @@ def chat(
         contexts = retrieve_glossary_fallback(redacted_question, top_k=3)
 
     sources: list[str] = []
+    source_details: list[dict[str, str]] = []
     context_blocks: list[str] = []
     for item in contexts:
         label = item.get("source", "Medical Glossary")
         if label not in sources:
             sources.append(label)
+            source_details.append(
+                {
+                    "label": label,
+                    "publisher": str(item.get("publisher") or ("Uploaded Report" if "Uploaded Report" in label else "Medical Glossary")),
+                    "title": str(item.get("title") or label),
+                    "url": str(item.get("url") or ""),
+                }
+            )
         context_blocks.append(f"[Source: {label}]\n{item.get('text', '')}")
 
     # Ground the answer in the saved report parameters even if FAISS was cleared on restart.
@@ -981,10 +1201,26 @@ def chat(
         )
         if "Saved Report Parameters" not in sources:
             sources.append("Saved Report Parameters")
+            source_details.append(
+                {
+                    "label": "Saved Report Parameters",
+                    "publisher": "Your Report",
+                    "title": "Saved Report Parameters",
+                    "url": "",
+                }
+            )
         context_blocks.append(f"[Source: Saved Report Parameters]\n{redact_pii(param_lines)}")
     elif request.report_context and request.report_context.strip():
         if "Current Report Context" not in sources:
             sources.append("Current Report Context")
+            source_details.append(
+                {
+                    "label": "Current Report Context",
+                    "publisher": "Your Report",
+                    "title": "Current Report Context",
+                    "url": "",
+                }
+            )
         context_blocks.append(
             f"[Source: Current Report Context]\n{redact_pii(request.report_context.strip()[:2500])}"
         )
@@ -1050,6 +1286,7 @@ def chat(
     return {
         "answer": answer,
         "sources": sources,
+        "source_details": source_details,
         "language": language,
     }
 

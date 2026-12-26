@@ -213,6 +213,16 @@ export function AuthProvider({ children }) {
     return key
   }, [])
 
+  const loadGuestDemoReports = useCallback((demoList) => {
+    setSessionReports((prev) => {
+      const next = { ...prev }
+      for (const r of demoList) {
+        next[r.report_id] = { ...r, _routeId: r.report_id }
+      }
+      return next
+    })
+  }, [])
+
   const updateReportInState = useCallback((routeId, updatedReport) => {
     if (!routeId || !updatedReport) return
     setSessionReports((prev) => ({
@@ -275,6 +285,8 @@ export function AuthProvider({ children }) {
         createProfile,
         deleteReport,
         registerSessionReport,
+        loadGuestDemoReports,
+        sessionReports,
         updateReportInState,
         getReportById,
         refreshReports,

@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { formatDisplayValue } from '../utils/formatters.js'
 import { getText } from '../utils/i18n.js'
+import RangeBar from './RangeBar.jsx'
 import StatusPill from './StatusPill.jsx'
 
 export default function GlossaryModal({
@@ -80,23 +81,31 @@ export default function GlossaryModal({
         </div>
 
         <div className="p-6 space-y-4">
-          <div className="flex flex-wrap items-center gap-3 rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-sm">
-            <div>
-              <span className="text-slate-500">{t.colValue}: </span>
-              <span className="font-semibold text-slate-900">
-                {formatDisplayValue(parameter.value, parameter.unit)}
+          <div className="space-y-3 rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-center gap-3">
+              <div>
+                <span className="text-slate-500">{t.colValue}: </span>
+                <span className="font-semibold text-slate-900">
+                  {formatDisplayValue(parameter.value, parameter.unit)}
+                </span>
+              </div>
+              <span className="text-slate-300">|</span>
+              <div>
+                <span className="text-slate-500">{t.colRange}: </span>
+                <span className="font-medium text-slate-800">
+                  {parameter.ref_range || t.notStated}
+                </span>
+              </div>
+              <span className="ml-auto">
+                <StatusPill status={parameter.status} language={language} />
               </span>
             </div>
-            <span className="text-slate-300">|</span>
-            <div>
-              <span className="text-slate-500">{t.colRange}: </span>
-              <span className="font-medium text-slate-800">
-                {parameter.ref_range || t.notStated}
-              </span>
-            </div>
-            <span className="ml-auto">
-              <StatusPill status={parameter.status} language={language} />
-            </span>
+            <RangeBar
+              value={parameter.value}
+              refRange={parameter.ref_range}
+              status={parameter.status}
+              compact
+            />
           </div>
 
           <div>
