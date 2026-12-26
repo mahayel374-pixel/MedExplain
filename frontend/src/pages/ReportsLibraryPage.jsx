@@ -94,7 +94,7 @@ export default function ReportsLibraryPage() {
             Medical Document Library
           </p>
           <h1 className="mt-1 text-2xl sm:text-3xl font-bold text-[#14263D]">
-            Saved Reports
+            My Reports
           </h1>
           <p className="text-sm text-[#4A5A6E] mt-1">
             Search, filter, inspect, download, or delete reports for{' '}
@@ -196,7 +196,9 @@ export default function ReportsLibraryPage() {
               <thead>
                 <tr className="bg-[#F8F6F2] border-b border-[#EFEBE3] text-xs font-semibold uppercase tracking-wider text-[#5C6776]">
                   <th className="px-6 py-3">Document</th>
+                  <th className="px-6 py-3">Profile</th>
                   <th className="px-6 py-3">Report Date / Uploaded</th>
+                  <th className="px-6 py-3">Status</th>
                   <th className="px-6 py-3">Parameters</th>
                   <th className="px-6 py-3">Flags</th>
                   <th className="px-6 py-3 text-right">Actions</th>
@@ -215,6 +217,11 @@ export default function ReportsLibraryPage() {
                         minute: '2-digit',
                       })
                     : ''
+                  const processingLabel = report.manually_verified
+                    ? 'Verified'
+                    : report.ocr_used
+                      ? 'OCR Extracted'
+                      : 'Analyzed'
                   return (
                     <tr key={rid} className="hover:bg-[#FBF9F6]">
                       <td className="px-6 py-4">
@@ -224,8 +231,12 @@ export default function ReportsLibraryPage() {
                         <p className="text-[11px] text-[#738091]">
                           {String(report.source_type || 'pdf').toUpperCase()}
                           {report.pii_redacted ? ' · PII Redacted' : ''}
-                          {report.manually_verified ? ' · Verified' : ''}
                         </p>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <span className="rounded-full bg-[#EBF2F8] border border-[#CFE0EE] px-2.5 py-0.5 text-[11px] font-semibold text-[#2F5D8A]">
+                          {activeProfile?.name || 'Self'}
+                        </span>
                       </td>
                       <td className="px-6 py-4 text-[#4A5A6E] whitespace-nowrap">
                         <p>{report.report_date || 'Not specified'}</p>
@@ -234,6 +245,11 @@ export default function ReportsLibraryPage() {
                             Added {uploadedTime}
                           </p>
                         )}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <span className="rounded-full bg-[#ECF6F4] border border-[#CFE7E3] px-2.5 py-0.5 text-[11px] font-semibold text-[#2A8C82]">
+                          {processingLabel}
+                        </span>
                       </td>
                       <td className="px-6 py-4 text-[#14263D]">
                         {(report.parameters || []).length}

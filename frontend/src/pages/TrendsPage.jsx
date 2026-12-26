@@ -81,6 +81,7 @@ export default function TrendsPage() {
     token,
     activeProfile,
     activeProfileId,
+    profileRevision,
     savedReports,
     sessionReports,
     language,
@@ -98,6 +99,11 @@ export default function TrendsPage() {
 
   const [beforeId, setBeforeId] = useState('')
   const [afterId, setAfterId] = useState('')
+
+  useEffect(() => {
+    setBeforeId('')
+    setAfterId('')
+  }, [profileRevision])
 
   useEffect(() => {
     if (reports.length >= 2) {

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
 import { fetchWithRetry } from '../utils/fetchWithRetry.js'
 import { API_URL } from '../utils/formatters.js'
@@ -8,7 +8,9 @@ import { SUPPORTED_LANGUAGES } from '../utils/i18n.js'
 export default function AuthPage({ mode = 'login' }) {
   const isRegister = mode === 'register'
   const navigate = useNavigate()
+  const location = useLocation()
   const { completeAuth } = useAuth()
+  const redirectTarget = location.state?.from || '/dashboard'
 
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
@@ -50,7 +52,7 @@ export default function AuthPage({ mode = 'login' }) {
       }
 
       completeAuth(payload)
-      navigate('/dashboard')
+      navigate(redirectTarget, { replace: true })
     } catch (err) {
       setError(err.message || 'Authentication failed.')
     } finally {
@@ -234,16 +236,6 @@ export default function AuthPage({ mode = 'login' }) {
                   : 'Sign In'}
             </button>
           </form>
-
-          <p className="mt-5 text-center text-xs text-[#5C6776]">
-            Just previewing?{' '}
-            <Link
-              to="/dashboard"
-              className="font-semibold text-[#2A8C82] hover:underline"
-            >
-              Continue to Dashboard without an account
-            </Link>
-          </p>
         </div>
       </div>
     </main>

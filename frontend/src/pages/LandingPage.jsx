@@ -137,12 +137,6 @@ export default function LandingPage() {
                   >
                     Sign In
                   </Link>
-                  <Link
-                    to="/dashboard"
-                    className="inline-flex items-center justify-center rounded-xl px-4 py-3 text-sm font-semibold text-[#2A8C82] hover:text-[#216E66] transition-colors"
-                  >
-                    Explore Demo Dashboard &rarr;
-                  </Link>
                 </>
               )}
             </div>

@@ -1,8 +1,8 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import AppShell from './components/AppShell.jsx'
 import DisclaimerBanner from './components/DisclaimerBanner.jsx'
 import Navbar from './components/Navbar.jsx'
-import { AuthProvider } from './context/AuthContext.jsx'
+import { AuthProvider, useAuth } from './context/AuthContext.jsx'
 import AssistantPage from './pages/AssistantPage.jsx'
 import AuthPage from './pages/AuthPage.jsx'
 import DashboardPage from './pages/DashboardPage.jsx'
@@ -13,6 +13,23 @@ import ReportDetailPage from './pages/ReportDetailPage.jsx'
 import ReportsLibraryPage from './pages/ReportsLibraryPage.jsx'
 import SettingsPage from './pages/SettingsPage.jsx'
 import TrendsPage from './pages/TrendsPage.jsx'
+
+export function ProtectedRoute({ children }) {
+  const { token, user } = useAuth()
+  const location = useLocation()
+
+  if (!token || !user) {
+    return (
+      <Navigate
+        to="/login"
+        state={{ from: location.pathname }}
+        replace
+      />
+    )
+  }
+
+  return children
+}
 
 function PublicLayout({ children }) {
   return (
@@ -56,65 +73,81 @@ function App() {
           <Route
             path="/dashboard"
             element={
-              <AppShell>
-                <DashboardPage />
-              </AppShell>
+              <ProtectedRoute>
+                <AppShell>
+                  <DashboardPage />
+                </AppShell>
+              </ProtectedRoute>
             }
           />
           <Route
             path="/reports"
             element={
-              <AppShell>
-                <ReportsLibraryPage />
-              </AppShell>
+              <ProtectedRoute>
+                <AppShell>
+                  <ReportsLibraryPage />
+                </AppShell>
+              </ProtectedRoute>
             }
           />
           <Route
             path="/reports/:id"
             element={
-              <AppShell>
-                <ReportDetailPage />
-              </AppShell>
+              <ProtectedRoute>
+                <AppShell>
+                  <ReportDetailPage />
+                </AppShell>
+              </ProtectedRoute>
             }
           />
           <Route
             path="/trends"
             element={
-              <AppShell>
-                <TrendsPage />
-              </AppShell>
+              <ProtectedRoute>
+                <AppShell>
+                  <TrendsPage />
+                </AppShell>
+              </ProtectedRoute>
             }
           />
           <Route
             path="/assistant"
             element={
-              <AppShell>
-                <AssistantPage />
-              </AppShell>
+              <ProtectedRoute>
+                <AppShell>
+                  <AssistantPage />
+                </AppShell>
+              </ProtectedRoute>
             }
           />
           <Route
             path="/doctor-prep"
             element={
-              <AppShell>
-                <DoctorPrepPage />
-              </AppShell>
+              <ProtectedRoute>
+                <AppShell>
+                  <DoctorPrepPage />
+                </AppShell>
+              </ProtectedRoute>
             }
           />
           <Route
             path="/family"
             element={
-              <AppShell>
-                <FamilyProfilesPage />
-              </AppShell>
+              <ProtectedRoute>
+                <AppShell>
+                  <FamilyProfilesPage />
+                </AppShell>
+              </ProtectedRoute>
             }
           />
           <Route
             path="/settings"
             element={
-              <AppShell>
-                <SettingsPage />
-              </AppShell>
+              <ProtectedRoute>
+                <AppShell>
+                  <SettingsPage />
+                </AppShell>
+              </ProtectedRoute>
             }
           />
           <Route path="*" element={<Navigate to="/" replace />} />

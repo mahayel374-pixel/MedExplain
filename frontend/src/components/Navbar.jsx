@@ -39,15 +39,19 @@ export default function Navbar() {
             <Link to="/" className={isActive('/')}>
               Home
             </Link>
-            <Link to="/dashboard" className={isActive('/dashboard')}>
-              Dashboard
-            </Link>
-            <Link to="/reports" className={isActive('/reports')}>
-              Documents
-            </Link>
-            <Link to="/trends" className={isActive('/trends')}>
-              Trends
-            </Link>
+            {user && (
+              <>
+                <Link to="/dashboard" className={isActive('/dashboard')}>
+                  Dashboard
+                </Link>
+                <Link to="/reports" className={isActive('/reports')}>
+                  My Reports
+                </Link>
+                <Link to="/trends" className={isActive('/trends')}>
+                  Health Trends
+                </Link>
+              </>
+            )}
           </nav>
         </div>
 
@@ -83,12 +87,6 @@ export default function Navbar() {
             </>
           ) : (
             <>
-              <Link
-                to="/dashboard"
-                className="md:hidden rounded-xl border border-[#E6E1D7] bg-white px-3 py-1.5 text-xs font-semibold text-[#14263D]"
-              >
-                Dashboard
-              </Link>
               <Link
                 to="/login"
                 className="rounded-xl border border-[#E6E1D7] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#14263D] hover:bg-[#F8F6F2] transition-colors"

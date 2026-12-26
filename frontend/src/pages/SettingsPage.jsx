@@ -3,36 +3,11 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
 import { SUPPORTED_LANGUAGES } from '../utils/i18n.js'
 
-const WEARABLE_DEVICES = [
-  {
-    name: 'Apple Watch',
-    desc: 'Sync resting heart rate, sleep duration, and activity summaries.',
-    status: 'Planned / Ready to Connect',
-  },
-  {
-    name: 'Wear OS Smartwatches',
-    desc: 'Connect compatible Android smartwatches via Health Connect.',
-    status: 'Planned / Ready to Connect',
-  },
-  {
-    name: 'Fitness Trackers',
-    desc: 'Import daily steps and wellness context from Fitbit / Garmin.',
-    status: 'Planned / Ready to Connect',
-  },
-]
-
-function ToggleRow({ label, description, checked, onChange, badge }) {
+function ToggleRow({ label, description, checked, onChange }) {
   return (
     <div className="flex items-start justify-between gap-4 py-3 border-b border-[#F0ECE4] last:border-b-0">
       <div>
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-sm font-semibold text-[#14263D]">{label}</p>
-          {badge && (
-            <span className="rounded-full bg-[#F3EFE8] border border-[#E6E1D7] px-2 py-0.5 text-[10px] font-semibold text-[#5C6776]">
-              {badge}
-            </span>
-          )}
-        </div>
+        <p className="text-sm font-semibold text-[#14263D]">{label}</p>
         <p className="text-xs text-[#5C6776] mt-0.5">{description}</p>
       </div>
       <button
@@ -63,16 +38,7 @@ export default function SettingsPage() {
   const [gender, setGender] = useState('')
   const [dob, setDob] = useState('')
   const [preferredLanguage, setPreferredLanguage] = useState(language)
-
   const [rememberLogin, setRememberLogin] = useState(true)
-  const [pinLockPreview, setPinLockPreview] = useState(false)
-  const [biometricPreview, setBiometricPreview] = useState(false)
-
-  const [medicineReminders, setMedicineReminders] = useState(false)
-  const [hydrationReminders, setHydrationReminders] = useState(false)
-  const [nutritionReminders, setNutritionReminders] = useState(false)
-  const [activityReminders, setActivityReminders] = useState(false)
-  const [pushEnabled, setPushEnabled] = useState(false)
 
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
@@ -88,14 +54,9 @@ export default function SettingsPage() {
     setPreferredLanguage(user.preferred_language || language)
 
     const s = user.settings || {}
-    if (typeof s.remember_login === 'boolean') setRememberLogin(s.remember_login)
-    if (typeof s.pin_lock === 'boolean') setPinLockPreview(s.pin_lock)
-    if (typeof s.biometric_lock === 'boolean') setBiometricPreview(s.biometric_lock)
-    if (typeof s.medicine_reminders === 'boolean') setMedicineReminders(s.medicine_reminders)
-    if (typeof s.hydration_reminders === 'boolean') setHydrationReminders(s.hydration_reminders)
-    if (typeof s.nutrition_reminders === 'boolean') setNutritionReminders(s.nutrition_reminders)
-    if (typeof s.activity_reminders === 'boolean') setActivityReminders(s.activity_reminders)
-    if (typeof s.push_enabled === 'boolean') setPushEnabled(s.push_enabled)
+    if (typeof s.remember_login === 'boolean') {
+      setRememberLogin(s.remember_login)
+    }
   }, [user, language])
 
   const handleSave = async (event) => {
@@ -113,16 +74,9 @@ export default function SettingsPage() {
         preferred_language: preferredLanguage,
         settings: {
           remember_login: rememberLogin,
-          pin_lock: pinLockPreview,
-          biometric_lock: biometricPreview,
-          medicine_reminders: medicineReminders,
-          hydration_reminders: hydrationReminders,
-          nutrition_reminders: nutritionReminders,
-          activity_reminders: activityReminders,
-          push_enabled: pushEnabled,
         },
       })
-      setMessage('Account and preferences saved.')
+      setMessage('Account and privacy settings saved.')
     } catch (err) {
       setError(err.message || 'Could not save settings.')
     } finally {
@@ -140,67 +94,62 @@ export default function SettingsPage() {
           Settings
         </h1>
         <p className="text-sm text-[#4A5A6E] mt-1">
-          Manage your profile (email only — no phone number stored), security
-          preferences, reminders, and planned device integrations.
+          Manage your account profile (email only — no phone number stored),
+          preferred language, session persistence, and privacy controls.
         </p>
       </div>
 
-      {!user && (
-        <div className="rounded-2xl bg-[#EBF2F8] border border-[#CFE0EE] p-5 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-[#14263D]">
-            Sign in to save your profile details and notification preferences to
-            your account.
-          </p>
-          <Link
-            to="/login"
-            className="rounded-xl bg-[#2F5D8A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#244B70]"
-          >
-            Sign In / Register
-          </Link>
-        </div>
-      )}
-
       <form onSubmit={handleSave} className="space-y-6">
-        {/* Profile Information (Email only, NO phone number) */}
+        {/* Account Information (Email only, NO phone number) */}
         <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6 space-y-4">
           <h2 className="text-base font-bold text-[#14263D]">
-            Profile Information
+            Account Information
           </h2>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
-              <label className="block text-xs font-semibold text-[#14263D] mb-1">
+              <label
+                htmlFor="settings-name"
+                className="block text-xs font-semibold text-[#14263D] mb-1"
+              >
                 Full Name
               </label>
               <input
+                id="settings-name"
                 type="text"
-                disabled={!user}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2 text-sm disabled:opacity-60"
+                className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2 text-sm focus:border-[#2F5D8A] focus:bg-white focus:outline-none"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#14263D] mb-1">
+              <label
+                htmlFor="settings-email"
+                className="block text-xs font-semibold text-[#14263D] mb-1"
+              >
                 Email Address (Read-only)
               </label>
               <input
+                id="settings-email"
                 type="email"
                 readOnly
-                value={user?.email || 'Not signed in'}
+                value={user?.email || ''}
                 className="w-full rounded-xl border border-[#E6E1D7] bg-[#F3EFE8] px-3.5 py-2 text-sm text-[#5C6776]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#14263D] mb-1">
+              <label
+                htmlFor="settings-language"
+                className="block text-xs font-semibold text-[#14263D] mb-1"
+              >
                 Preferred Language
               </label>
               <select
-                disabled={!user}
+                id="settings-language"
                 value={preferredLanguage}
                 onChange={(e) => setPreferredLanguage(e.target.value)}
-                className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2 text-sm disabled:opacity-60"
+                className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2 text-sm focus:border-[#2F5D8A] focus:bg-white focus:outline-none"
               >
                 {SUPPORTED_LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code}>
@@ -211,43 +160,52 @@ export default function SettingsPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#14263D] mb-1">
+              <label
+                htmlFor="settings-city"
+                className="block text-xs font-semibold text-[#14263D] mb-1"
+              >
                 City
               </label>
               <input
+                id="settings-city"
                 type="text"
-                disabled={!user}
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
                 placeholder="e.g., Hyderabad"
-                className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2 text-sm disabled:opacity-60"
+                className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2 text-sm focus:border-[#2F5D8A] focus:bg-white focus:outline-none"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#14263D] mb-1">
+              <label
+                htmlFor="settings-country"
+                className="block text-xs font-semibold text-[#14263D] mb-1"
+              >
                 Country
               </label>
               <input
+                id="settings-country"
                 type="text"
-                disabled={!user}
                 value={country}
                 onChange={(e) => setCountry(e.target.value)}
                 placeholder="e.g., India"
-                className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2 text-sm disabled:opacity-60"
+                className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2 text-sm focus:border-[#2F5D8A] focus:bg-white focus:outline-none"
               />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-[#14263D] mb-1">
+                <label
+                  htmlFor="settings-gender"
+                  className="block text-xs font-semibold text-[#14263D] mb-1"
+                >
                   Gender
                 </label>
                 <select
-                  disabled={!user}
+                  id="settings-gender"
                   value={gender}
                   onChange={(e) => setGender(e.target.value)}
-                  className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-2.5 py-2 text-sm disabled:opacity-60"
+                  className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-2.5 py-2 text-sm focus:border-[#2F5D8A] focus:bg-white focus:outline-none"
                 >
                   <option value="">Select</option>
                   <option value="Female">Female</option>
@@ -257,15 +215,18 @@ export default function SettingsPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#14263D] mb-1">
+                <label
+                  htmlFor="settings-dob"
+                  className="block text-xs font-semibold text-[#14263D] mb-1"
+                >
                   Date of Birth
                 </label>
                 <input
+                  id="settings-dob"
                   type="date"
-                  disabled={!user}
                   value={dob}
                   onChange={(e) => setDob(e.target.value)}
-                  className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-2.5 py-2 text-sm disabled:opacity-60"
+                  className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-2.5 py-2 text-sm focus:border-[#2F5D8A] focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
@@ -276,133 +237,97 @@ export default function SettingsPage() {
           </p>
         </section>
 
-        {/* Security Settings */}
+        {/* Session Persistence */}
         <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6">
           <h2 className="text-base font-bold text-[#14263D] mb-2">
-            Security &amp; Account Recovery
+            Session Preferences
           </h2>
           <ToggleRow
             label="Remember login on this device"
-            description="Keep your session active in this browser until you sign out."
+            description="Keep your session preference saved on your account until you sign out."
             checked={rememberLogin}
             onChange={setRememberLogin}
-          />
-          <ToggleRow
-            label="App PIN lock"
-            description="Require a 4-digit PIN before opening saved health reports."
-            checked={pinLockPreview}
-            onChange={setPinLockPreview}
-            badge="UI Preview"
-          />
-          <ToggleRow
-            label="Biometric unlock"
-            description="Use Face ID / fingerprint authentication on supported devices."
-            checked={biometricPreview}
-            onChange={setBiometricPreview}
-            badge="UI Preview"
-          />
-          <div className="mt-4 rounded-xl bg-[#F8F6F2] border border-[#EAE5DC] p-3.5 text-xs text-[#4A5A6E]">
-            <strong>Account Recovery:</strong> Email-based password reset links
-            are planned for a future release. Keep your registered email
-            address active.
-          </div>
-        </section>
-
-        {/* Notification Settings */}
-        <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6">
-          <h2 className="text-base font-bold text-[#14263D] mb-2">
-            Notification &amp; Reminder Preferences
-          </h2>
-          <ToggleRow
-            label="Medicine reminders"
-            description="Gentle schedule nudges aligned with your prescription notes."
-            checked={medicineReminders}
-            onChange={setMedicineReminders}
-            badge="Coming Soon"
-          />
-          <ToggleRow
-            label="Hydration reminders"
-            description="Daily water-intake reminders."
-            checked={hydrationReminders}
-            onChange={setHydrationReminders}
-            badge="Coming Soon"
-          />
-          <ToggleRow
-            label="Nutrition reminders"
-            description="Balanced meal check-in prompts."
-            checked={nutritionReminders}
-            onChange={setNutritionReminders}
-            badge="Coming Soon"
-          />
-          <ToggleRow
-            label="Activity reminders"
-            description="Light movement and walking nudges."
-            checked={activityReminders}
-            onChange={setActivityReminders}
-            badge="Coming Soon"
-          />
-          <ToggleRow
-            label="Push notifications"
-            description="Deliver enabled reminders to your browser or phone."
-            checked={pushEnabled}
-            onChange={setPushEnabled}
-            badge="UI Preview"
           />
         </section>
 
         {message && (
-          <div className="rounded-xl bg-[#ECF6F4] border border-[#CFE7E3] px-4 py-2.5 text-xs font-semibold text-[#2A8C82]">
+          <div
+            role="status"
+            className="rounded-xl bg-[#ECF6F4] border border-[#CFE7E3] px-4 py-2.5 text-xs font-semibold text-[#2A8C82]"
+          >
             {message}
           </div>
         )}
         {error && (
-          <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs text-rose-800">
+          <div
+            role="alert"
+            className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs text-rose-800"
+          >
             {error}
           </div>
         )}
 
-        {user && (
-          <div>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-xl bg-[#2F5D8A] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#244B70] disabled:opacity-60 cursor-pointer"
-            >
-              {saving ? 'Saving...' : 'Save Settings'}
-            </button>
-          </div>
-        )}
+        <div>
+          <button
+            type="submit"
+            disabled={saving}
+            className="rounded-xl bg-[#2F5D8A] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#244B70] disabled:opacity-60 cursor-pointer"
+          >
+            {saving ? 'Saving...' : 'Save Settings'}
+          </button>
+        </div>
       </form>
 
-      {/* Connected Devices */}
+      {/* Privacy & Data Deletion */}
       <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6 space-y-4">
         <div>
           <h2 className="text-base font-bold text-[#14263D]">
-            Connected Devices &amp; Wearables
+            Privacy &amp; Data Controls
           </h2>
-          <p className="text-xs text-[#5C6776] mt-0.5">
-            Device sync is not live yet — these cards indicate planned
-            integrations.
+          <p className="text-sm text-[#4A5A6E] mt-1 leading-relaxed">
+            Before any uploaded text or chat question is sent to Groq or traced
+            in Langfuse, MedExplain automatically masks names, doctor names,
+            emails, phone numbers, addresses, DOBs, Aadhaar-style IDs, and lab
+            IDs.
           </p>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-3">
-          {WEARABLE_DEVICES.map((device) => (
-            <div
-              key={device.name}
-              className="rounded-xl bg-[#F8F6F2] border border-[#EAE5DC] p-4 flex flex-col justify-between gap-3"
-            >
-              <div>
-                <p className="text-sm font-bold text-[#14263D]">
-                  {device.name}
-                </p>
-                <p className="text-xs text-[#5C6776] mt-1">{device.desc}</p>
-              </div>
-              <span className="inline-flex w-fit rounded-full bg-white border border-[#E6E1D7] px-2.5 py-0.5 text-[10px] font-semibold text-[#2F5D8A]">
-                {device.status}
-              </span>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="rounded-xl bg-[#F8F6F2] border border-[#EAE5DC] p-4 flex flex-col justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-[#14263D]">
+                Delete Saved Reports
+              </p>
+              <p className="text-xs text-[#5C6776] mt-1">
+                Permanently remove individual medical reports and evict their
+                indexed search chunks from the current session.
+              </p>
             </div>
-          ))}
+            <Link
+              to="/reports"
+              className="inline-flex w-fit rounded-lg border border-[#D9D2C5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#14263D] hover:bg-[#F3EFE8]"
+            >
+              Manage in My Reports &rarr;
+            </Link>
+          </div>
+
+          <div className="rounded-xl bg-[#F8F6F2] border border-[#EAE5DC] p-4 flex flex-col justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-[#14263D]">
+                Delete Family Sub-Profiles
+              </p>
+              <p className="text-xs text-[#5C6776] mt-1">
+                Removing a family sub-profile deletes all saved reports linked
+                to that profile (at least one profile must remain).
+              </p>
+            </div>
+            <Link
+              to="/family"
+              className="inline-flex w-fit rounded-lg border border-[#D9D2C5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#14263D] hover:bg-[#F3EFE8]"
+            >
+              Manage in Family Profiles &rarr;
+            </Link>
+          </div>
         </div>
       </section>
     </main>

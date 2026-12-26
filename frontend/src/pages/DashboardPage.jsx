@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import DoctorPrepCard from '../components/DoctorPrepCard.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
@@ -47,15 +47,27 @@ export default function DashboardPage() {
     trendNote,
   } = useAuth()
 
+  const uploadSectionRef = useRef(null)
+  const fileInputRef = useRef(null)
+
   const [selectedFile, setSelectedFile] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState(0)
   const [uploadStatus, setUploadStatus] = useState('')
+  const [uploadSuccess, setUploadSuccess] = useState('')
   const [uploadError, setUploadError] = useState('')
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null)
+  const [exportingId, setExportingId] = useState(null)
   const [loadingDemo, setLoadingDemo] = useState(false)
   const [demoMessage, setDemoMessage] = useState('')
   const [showAddProfile, setShowAddProfile] = useState(false)
   const [newProfileName, setNewProfileName] = useState('')
+
+  const scrollToUpload = () => {
+    uploadSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setTimeout(() => fileInputRef.current?.focus(), 300)
+  }
 
   const visibleReports = useMemo(() => {
     if (user) return savedReports
@@ -138,6 +150,48 @@ export default function DashboardPage() {
     }
   }
 
+  const uploadWithProgress = (formData) =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', `${API_URL}/upload`)
+      xhr.timeout = 60000
+      if (token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+      }
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          const pct = Math.min(95, Math.round((event.loaded / event.total) * 100))
+          setUploadProgress(pct)
+          if (pct >= 95) {
+            setUploadStatus('Processing report & redacting PII...')
+          } else {
+            setUploadStatus(`Uploading (${pct}%)...`)
+          }
+        }
+      }
+      xhr.onload = () => {
+        let payload = null
+        try {
+          payload = JSON.parse(xhr.responseText)
+        } catch {
+          payload = null
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          setUploadProgress(100)
+          resolve(payload)
+        } else {
+          reject(
+            new Error(payload?.detail || `Upload failed (${xhr.status}).`)
+          )
+        }
+      }
+      xhr.onerror = () =>
+        reject(new Error('Unable to reach the MedExplain API. Please retry.'))
+      xhr.ontimeout = () =>
+        reject(new Error('Upload timed out while the server was busy. Please retry.'))
+      xhr.send(formData)
+    })
+
   const handleUpload = async (event) => {
     event.preventDefault()
     if (!selectedFile) {
@@ -146,7 +200,9 @@ export default function DashboardPage() {
     }
 
     setUploading(true)
-    setUploadStatus('Analyzing report...')
+    setUploadProgress(5)
+    setUploadStatus('Starting upload...')
+    setUploadSuccess('')
     setUploadError('')
     setDemoMessage('')
 
@@ -155,19 +211,11 @@ export default function DashboardPage() {
       formData.append('file', selectedFile)
       if (activeProfileId) formData.append('profile_id', activeProfileId)
 
-      const headers = token ? { Authorization: `Bearer ${token}` } : {}
-      const response = await fetchWithRetry(
-        `${API_URL}/upload`,
-        { method: 'POST', headers, body: formData },
-        { timeoutMs: 60000, onRetry: (msg) => setUploadStatus(msg) }
-      )
-      const payload = await response.json().catch(() => null)
-      if (!response.ok) {
-        throw new Error(payload?.detail || `Upload failed (${response.status}).`)
-      }
+      const payload = await uploadWithProgress(formData)
 
       const routeId = registerSessionReport(payload)
       setSelectedFile(null)
+      setUploadSuccess('Report analyzed successfully. Opening report details...')
       if (payload?.saved) await refreshReports()
       navigate(`/reports/${routeId}`)
     } catch (err) {
@@ -175,6 +223,34 @@ export default function DashboardPage() {
     } finally {
       setUploading(false)
       setUploadStatus('')
+      setUploadProgress(0)
+    }
+  }
+
+  const handleDownloadPdf = async (report) => {
+    const rid = report._routeId || report.report_id
+    setExportingId(rid)
+    setUploadError('')
+    try {
+      const res = await fetchWithRetry(`${API_URL}/export-pdf`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ report }),
+      })
+      if (!res.ok) throw new Error(`PDF export failed (${res.status}).`)
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'MedExplain_Summary.pdf'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      setUploadError(err.message || 'Could not export PDF summary.')
+    } finally {
+      setExportingId(null)
     }
   }
 
@@ -228,6 +304,37 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+
+      {/* Welcome Banner */}
+      <section className="rounded-2xl bg-[#14263D] text-white p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6 shadow-xs">
+        <div className="space-y-2 max-w-2xl">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7CC7BE]">
+            Patient Education Workspace &middot; {activeProfile?.name || 'Self'}
+          </p>
+          <h2 className="text-2xl sm:text-3xl font-bold leading-tight">
+            Understand Your Health Reports with Confidence
+          </h2>
+          <p className="text-sm text-slate-300 leading-relaxed">
+            Upload your medical reports and understand your laboratory results
+            in simple English or Telugu.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={scrollToUpload}
+            className="rounded-xl bg-[#2A8C82] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#22746C] transition-colors cursor-pointer"
+          >
+            Upload a Report
+          </button>
+          <Link
+            to="/reports"
+            className="rounded-xl border border-white/25 bg-white/10 px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/20 transition-colors"
+          >
+            View Previous Reports
+          </Link>
+        </div>
+      </section>
 
       {demoMessage && (
         <div
@@ -364,7 +471,10 @@ export default function DashboardPage() {
 
       {/* Quick Upload + Recent Reports */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <section className="lg:col-span-5 rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6">
+        <section
+          ref={uploadSectionRef}
+          className="lg:col-span-5 rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6"
+        >
           <h2 className="text-base font-bold text-[#14263D]">
             Quick Report Upload
           </h2>
@@ -391,6 +501,7 @@ export default function DashboardPage() {
               }`}
             >
               <input
+                ref={fileInputRef}
                 type="file"
                 accept=".pdf,.jpg,.jpeg,.png"
                 onChange={(e) => validateAndSelectFile(e.target.files?.[0])}
@@ -416,6 +527,30 @@ export default function DashboardPage() {
                 </div>
               )}
             </label>
+
+            {uploading && (
+              <div className="space-y-1.5" aria-live="polite">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#4A5A6E]">
+                  <span>{uploadStatus || 'Processing report...'}</span>
+                  <span>{uploadProgress}%</span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-[#EFEBE3] overflow-hidden">
+                  <div
+                    className="h-full bg-[#2F5D8A] transition-all duration-200"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {uploadSuccess && (
+              <div
+                role="status"
+                className="rounded-xl bg-[#ECF6F4] border border-[#CFE7E3] px-3.5 py-2.5 text-xs text-[#1F6A62]"
+              >
+                {uploadSuccess}
+              </div>
+            )}
 
             {uploadError && (
               <div
@@ -487,16 +622,29 @@ export default function DashboardPage() {
                   const st = normalizeStatus(p.status)
                   return st === 'High' || st === 'Low'
                 }).length
+                const processingLabel = report.manually_verified
+                  ? 'Verified'
+                  : report.ocr_used
+                    ? 'OCR Extracted'
+                    : 'Analyzed'
                 return (
                   <div
                     key={routeKey}
                     className="rounded-xl border border-[#EAE5DC] bg-[#FBF9F6] p-4 flex flex-wrap items-center justify-between gap-3 hover:border-[#2F5D8A]/40 transition-colors"
                   >
-                    <div>
-                      <p className="text-sm font-bold text-[#14263D]">
-                        {report.report_type || 'General Lab Report'}
-                      </p>
-                      <p className="text-xs text-[#5C6776] mt-0.5">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-bold text-[#14263D]">
+                          {report.report_type || 'General Lab Report'}
+                        </p>
+                        <span className="rounded-full bg-[#EBF2F8] border border-[#CFE0EE] px-2 py-0.5 text-[10px] font-semibold text-[#2F5D8A]">
+                          {activeProfile?.name || 'Self'}
+                        </span>
+                        <span className="rounded-full bg-[#ECF6F4] border border-[#CFE7E3] px-2 py-0.5 text-[10px] font-semibold text-[#2A8C82]">
+                          {processingLabel}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#5C6776]">
                         {report.report_date ||
                           String(report.created_at || '').slice(0, 10) ||
                           'Date unknown'}{' '}
@@ -504,21 +652,51 @@ export default function DashboardPage() {
                         {flags > 0 ? ` · ${flags} flagged` : ''}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Link
                         to={`/reports/${routeKey}`}
                         className="rounded-lg bg-[#2F5D8A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#244B70]"
                       >
-                        Open
+                        View Details
                       </Link>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadPdf(report)}
+                        disabled={exportingId === routeKey}
+                        className="rounded-lg border border-[#E6E1D7] bg-white px-3 py-1.5 text-xs font-semibold text-[#14263D] hover:bg-[#F8F6F2] disabled:opacity-60 cursor-pointer"
+                      >
+                        {exportingId === routeKey ? 'PDF...' : 'PDF'}
+                      </button>
                       {user && report.saved && (
-                        <button
-                          type="button"
-                          onClick={() => deleteReport(report.report_id)}
-                          className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
-                        >
-                          Delete
-                        </button>
+                        confirmDeleteId === report.report_id ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await deleteReport(report.report_id)
+                                setConfirmDeleteId(null)
+                              }}
+                              className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="text-xs text-[#5C6776] px-1 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(report.report_id)}
+                            className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        )
                       )}
                     </div>
                   </div>
@@ -566,13 +744,14 @@ export default function DashboardPage() {
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-[#14263D]">
-              Doctor Prep Preview ({latestReport.report_type})
+              Doctor Prep Preview ({latestReport.report_type}
+              {latestReport.report_date ? ` · ${latestReport.report_date}` : ''})
             </h2>
             <Link
               to="/doctor-prep"
               className="text-xs font-semibold text-[#2F5D8A] hover:underline"
             >
-              Open Doctor Prep Page &rarr;
+              Open Doctor Prep &rarr;
             </Link>
           </div>
           <DoctorPrepCard

@@ -8,8 +8,15 @@ import { fetchWithRetry } from '../utils/fetchWithRetry.js'
 import { API_URL } from '../utils/formatters.js'
 
 export default function DoctorPrepPage() {
-  const { user, activeProfile, savedReports, sessionReports, trendNote, language } =
-    useAuth()
+  const {
+    user,
+    activeProfile,
+    profileRevision,
+    savedReports,
+    sessionReports,
+    trendNote,
+    language,
+  } = useAuth()
 
   const reports = useMemo(
     () => (user ? savedReports : Object.values(sessionReports || {})),
@@ -21,6 +28,13 @@ export default function DoctorPrepPage() {
   const [customQuestions, setCustomQuestions] = useState([])
   const [exporting, setExporting] = useState(false)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    setSelectedId('')
+    setCustomNote('')
+    setCustomQuestions([])
+    setError('')
+  }, [profileRevision])
 
   useEffect(() => {
     if (reports.length > 0 && !reports.some((r) => (r._routeId || r.report_id) === selectedId)) {
