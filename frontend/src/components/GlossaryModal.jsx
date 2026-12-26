@@ -22,15 +22,15 @@ export default function GlossaryModal({
   const t = getText(language)
 
   const displayName =
-    language === 'te' && translatedParam?.display_name
+    language !== 'en' && translatedParam?.display_name
       ? translatedParam.display_name
       : parameter.test_name
   const explanation =
-    language === 'te' && translatedParam?.simple_explanation
+    language !== 'en' && translatedParam?.simple_explanation
       ? translatedParam.simple_explanation
       : parameter.simple_explanation
   const tip =
-    language === 'te' && translatedParam?.glossary_tip
+    language !== 'en' && translatedParam?.glossary_tip
       ? translatedParam.glossary_tip
       : parameter.glossary_tip
 
@@ -117,11 +117,11 @@ export default function GlossaryModal({
             </p>
           </div>
 
-          <div className="rounded-xl bg-teal-50 border border-teal-200 p-4">
-            <h5 className="text-xs font-semibold uppercase tracking-wider text-teal-800">
+          <div className="rounded-xl bg-[#ECF6F4] border border-[#CFE7E3] p-4">
+            <h5 className="text-xs font-semibold uppercase tracking-wider text-[#2A8C82]">
               {t.glossaryTip}
             </h5>
-            <p className="mt-1 text-sm leading-relaxed text-teal-900">{tip}</p>
+            <p className="mt-1 text-sm leading-relaxed text-[#14263D]">{tip}</p>
           </div>
 
           <p className="text-xs text-slate-500">{t.glossaryDisclaimer}</p>

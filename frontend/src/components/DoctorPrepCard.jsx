@@ -47,24 +47,24 @@ export default function DoctorPrepCard({
     return s === 'High' || s === 'Low'
   })
   const questions =
-    language === 'te' && Array.isArray(translatedQuestions) && translatedQuestions.length > 0
+    language !== 'en' && Array.isArray(translatedQuestions) && translatedQuestions.length > 0
       ? translatedQuestions
       : buildDoctorQuestions(parameters)
   const activeTrendNote =
-    language === 'te' && translatedTrendNote ? translatedTrendNote : trendNote
+    language !== 'en' && translatedTrendNote ? translatedTrendNote : trendNote
 
   return (
-    <section className="rounded-2xl bg-gradient-to-br from-teal-50 via-white to-cyan-50/70 border border-teal-200 border-l-4 border-l-teal-600 shadow-sm p-6">
+    <section className="rounded-2xl bg-[#FBF9F6] border border-[#E6E1D7] border-l-4 border-l-[#2A8C82] shadow-xs p-6">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#2A8C82]">
             {t.appointmentReady}
           </p>
-          <h3 className="mt-0.5 text-lg font-bold text-slate-900">
+          <h3 className="mt-0.5 text-lg font-bold text-[#14263D]">
             {t.doctorPrepTitle}
           </h3>
         </div>
-        <span className="shrink-0 whitespace-nowrap rounded-full bg-white border border-teal-200 px-3 py-1 text-xs font-semibold text-teal-800">
+        <span className="shrink-0 whitespace-nowrap rounded-full bg-white border border-[#CFE7E3] px-3 py-1 text-xs font-semibold text-[#2A8C82]">
           {flagged.length > 0 ? t.outOfRange(flagged.length) : t.noFlags}
         </span>
       </div>
@@ -74,14 +74,14 @@ export default function DoctorPrepCard({
           {flagged.slice(0, 6).map((p, idx) => (
             <div
               key={`${p.test_name}-${idx}`}
-              className="inline-flex items-center gap-2 rounded-xl bg-white border border-slate-200 px-3 py-1.5 text-xs"
+              className="inline-flex items-center gap-2 rounded-xl bg-white border border-[#E6E1D7] px-3 py-1.5 text-xs"
             >
-              <span className="font-semibold text-slate-900">
-                {language === 'te' && parameterDisplayMap[p.test_name]?.display_name
+              <span className="font-semibold text-[#14263D]">
+                {language !== 'en' && parameterDisplayMap[p.test_name]?.display_name
                   ? parameterDisplayMap[p.test_name].display_name
                   : p.test_name}
               </span>
-              <span className="text-slate-600">
+              <span className="text-[#4A5A6E]">
                 {formatDisplayValue(p.value, p.unit)}
               </span>
               <StatusPill status={p.status} language={language} />
@@ -89,12 +89,12 @@ export default function DoctorPrepCard({
           ))}
         </div>
       ) : (
-        <p className="mt-3 text-sm text-slate-700">{t.noHighLowText}</p>
+        <p className="mt-3 text-sm text-[#4A5A6E]">{t.noHighLowText}</p>
       )}
 
       {activeTrendNote && (
-        <div className="mt-4 rounded-xl bg-white/90 border border-teal-200 px-4 py-2.5 text-xs text-slate-700">
-          <span className="font-semibold text-teal-800">
+        <div className="mt-4 rounded-xl bg-white border border-[#E6E1D7] px-4 py-2.5 text-xs text-[#4A5A6E]">
+          <span className="font-semibold text-[#2F5D8A]">
             {t.historicalTrend}:{' '}
           </span>
           {activeTrendNote}
@@ -102,16 +102,16 @@ export default function DoctorPrepCard({
       )}
 
       <div className="mt-4">
-        <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+        <h4 className="text-xs font-semibold uppercase tracking-wider text-[#5C6776]">
           {t.doctorQuestionsTitle}
         </h4>
         <ul className="mt-2 space-y-2">
           {questions.map((q, idx) => (
             <li
               key={idx}
-              className="flex items-start gap-2 text-sm leading-relaxed text-slate-800"
+              className="flex items-start gap-2 text-sm leading-relaxed text-[#14263D]"
             >
-              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-teal-600" />
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#2A8C82]" />
               <span>{q}</span>
             </li>
           ))}

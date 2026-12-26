@@ -9,10 +9,10 @@ import StatusPill from '../components/StatusPill.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { fetchWithRetry } from '../utils/fetchWithRetry.js'
 import { API_URL, formatDisplayValue } from '../utils/formatters.js'
-import { getText } from '../utils/i18n.js'
+import { getLanguageMeta, getText } from '../utils/i18n.js'
 
-function getTranslationCacheKey(report, trendNote) {
-  if (!report) return ''
+function getTranslationCacheKey(report, trendNote, lang) {
+  if (!report || !lang || lang === 'en') return ''
   const raw = JSON.stringify({
     rt: report.report_type || '',
     s: report.summary || [],
@@ -32,10 +32,10 @@ function getTranslationCacheKey(report, trendNote) {
   for (let i = 0; i < raw.length; i += 1) {
     hash = (hash * 31 + raw.charCodeAt(i)) | 0
   }
-  return `medexplain_te_v1_${report.report_id || 'tmp'}_${Math.abs(hash)}`
+  return `medexplain_${lang}_v1_${report.report_id || 'tmp'}_${Math.abs(hash)}`
 }
 
-function readCachedTelugu(key) {
+function readCachedTranslation(key) {
   if (!key) return null
   try {
     const item = localStorage.getItem(key)
@@ -45,7 +45,7 @@ function readCachedTelugu(key) {
   }
 }
 
-function writeCachedTelugu(key, data) {
+function writeCachedTranslation(key, data) {
   if (!key || !data) return
   try {
     localStorage.setItem(key, JSON.stringify(data))
@@ -57,12 +57,12 @@ function writeCachedTelugu(key, data) {
 function publisherBadgeClass(publisher = '') {
   const pub = publisher.toLowerCase()
   if (pub.includes('medlineplus'))
-    return 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100'
+    return 'bg-[#ECF6F4] text-[#2A8C82] border-[#CFE7E3] hover:bg-[#DEF0EC]'
   if (pub.includes('nih'))
-    return 'bg-cyan-50 text-cyan-800 border-cyan-200 hover:bg-cyan-100'
+    return 'bg-[#EBF2F8] text-[#2F5D8A] border-[#CFE0EE] hover:bg-[#DCEAF5]'
   if (pub.includes('who'))
     return 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
-  return 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+  return 'bg-[#F3EFE8] text-[#4A5A6E] border-[#E6E1D7] hover:bg-[#EAE4D9]'
 }
 
 export default function ReportDetailPage() {
@@ -79,15 +79,19 @@ export default function ReportDetailPage() {
 
   const report = getReportById(id)
   const t = getText(language)
+  const langMeta = getLanguageMeta(language)
 
   const [selectedParam, setSelectedParam] = useState(null)
 
-  // Telugu translation cache for the current report (React state + localStorage)
-  const [teluguData, setTeluguData] = useState(null)
+  // Per-language translation cache for the current report (React state + localStorage)
+  const [translatedByLang, setTranslatedByLang] = useState({})
   const [translating, setTranslating] = useState(false)
   const [translateStatus, setTranslateStatus] = useState('')
   const [translateError, setTranslateError] = useState('')
   const [translateRetryTick, setTranslateRetryTick] = useState(0)
+
+  const activeTranslation =
+    language !== 'en' ? translatedByLang[language] || null : null
 
   // Manual parameter editing / verification state
   const [isEditingParams, setIsEditingParams] = useState(false)
@@ -120,21 +124,21 @@ export default function ReportDetailPage() {
 
   const parameterDisplayMap = useMemo(() => {
     const map = {}
-    for (const item of teluguData?.parameters || []) {
+    for (const item of activeTranslation?.parameters || []) {
       if (item?.test_name) map[item.test_name] = item
     }
     return map
-  }, [teluguData])
+  }, [activeTranslation])
 
   const translationCacheKey = useMemo(
-    () => getTranslationCacheKey(report, trendNote),
-    [report, trendNote]
+    () => getTranslationCacheKey(report, trendNote, language),
+    [report, trendNote, language]
   )
 
   // Reset report-scoped transient UI whenever route id or active profile changes
   useEffect(() => {
     setSelectedParam(null)
-    setTeluguData(null)
+    setTranslatedByLang({})
     setTranslateError('')
     setTranslateStatus('')
     setIsEditingParams(false)
@@ -155,29 +159,32 @@ export default function ReportDetailPage() {
   // Clear old TTS audio when switching languages so audio always matches visible language
   useEffect(() => {
     setSpeakError('')
+    setTranslateError('')
     setAudioUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev)
       return ''
     })
   }, [language])
 
-  // Auto-translate ALL visible report content into Telugu (fast single batch + localStorage cache)
+  // Auto-translate ALL visible report content into the selected non-English language (single batch + localStorage cache)
   useEffect(() => {
-    if (language !== 'te' || !report || translating) return
-    if (teluguData) return
+    if (language === 'en' || !report || translating) return
+    if (activeTranslation) return
 
-    const cached = readCachedTelugu(translationCacheKey)
+    const cached = readCachedTranslation(translationCacheKey)
     if (cached && Array.isArray(cached.summary) && cached.summary.length > 0) {
-      setTeluguData(cached)
+      setTranslatedByLang((prev) => ({ ...prev, [language]: cached }))
       setTranslateError('')
       return
     }
 
     let cancelled = false
 
-    const fetchTeluguTranslation = async () => {
+    const fetchTranslation = async () => {
       setTranslating(true)
-      setTranslateStatus(t.translating)
+      setTranslateStatus(
+        language === 'te' ? t.translating : `Translating to ${langMeta.native}...`
+      )
       setTranslateError('')
       try {
         const defaultQuestions = buildDoctorQuestions(report.parameters || [])
@@ -187,7 +194,7 @@ export default function ReportDetailPage() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              target_language: 'te',
+              target_language: language,
               report_type: report.report_type || 'General Lab Report',
               summary: report.summary || [],
               parameters: report.parameters || [],
@@ -205,14 +212,14 @@ export default function ReportDetailPage() {
           )
         }
         if (!cancelled) {
-          setTeluguData(payload)
-          writeCachedTelugu(translationCacheKey, payload)
+          setTranslatedByLang((prev) => ({ ...prev, [language]: payload }))
+          writeCachedTranslation(translationCacheKey, payload)
         }
       } catch (err) {
         if (!cancelled) {
           setTranslateError(
             err.message ||
-              'Could not translate this report into Telugu right now.'
+              `Could not translate this report into ${langMeta.native} right now.`
           )
         }
       } finally {
@@ -223,14 +230,15 @@ export default function ReportDetailPage() {
       }
     }
 
-    fetchTeluguTranslation()
+    fetchTranslation()
     return () => {
       cancelled = true
     }
   }, [
     language,
+    langMeta.native,
     report,
-    teluguData,
+    activeTranslation,
     translating,
     trendNote,
     translationCacheKey,
@@ -238,12 +246,13 @@ export default function ReportDetailPage() {
     t.translating,
   ])
 
-  // Seamlessly translate existing assistant chat replies whenever English <-> Telugu is toggled
+  // Seamlessly translate existing assistant chat replies whenever language is toggled
   useEffect(() => {
-    const field = language === 'te' ? 'contentTe' : 'contentEn'
     const missing = chatHistory
       .map((msg, idx) => ({ msg, idx }))
-      .filter(({ msg }) => msg.role === 'assistant' && !msg[field])
+      .filter(
+        ({ msg }) => msg.role === 'assistant' && !msg.contentByLang?.[language]
+      )
 
     if (!missing.length || chatTranslating) return
     let cancelled = false
@@ -275,7 +284,10 @@ export default function ReportDetailPage() {
             const translatedText = payload.messages[matchIdx] || msg.content
             return {
               ...msg,
-              [field]: translatedText,
+              contentByLang: {
+                ...(msg.contentByLang || {}),
+                [language]: translatedText,
+              },
             }
           })
         )
@@ -328,18 +340,18 @@ export default function ReportDetailPage() {
   const parameters = report.parameters || []
   const rawSummary = report.summary || []
   const displaySummary =
-    language === 'te' &&
-    Array.isArray(teluguData?.summary) &&
-    teluguData.summary.length > 0
-      ? teluguData.summary
+    language !== 'en' &&
+    Array.isArray(activeTranslation?.summary) &&
+    activeTranslation.summary.length > 0
+      ? activeTranslation.summary
       : rawSummary
   const displayReportType =
-    language === 'te' && teluguData?.report_type
-      ? teluguData.report_type
+    language !== 'en' && activeTranslation?.report_type
+      ? activeTranslation.report_type
       : report.report_type || 'General Lab Report'
   const displayExtractionNote =
-    language === 'te' && teluguData?.extraction_note
-      ? teluguData.extraction_note
+    language !== 'en' && activeTranslation?.extraction_note
+      ? activeTranslation.extraction_note
       : report.extraction_note
   const prescriptionCodes = report.prescription_codes || []
 
@@ -444,7 +456,7 @@ export default function ReportDetailPage() {
             manually_verified: true,
           }
       updateReportInState(id, updatedReport)
-      setTeluguData(null)
+      setTranslatedByLang({})
       setIsEditingParams(false)
     } catch (err) {
       setEditError(err.message || 'Could not verify parameters.')
@@ -492,7 +504,7 @@ export default function ReportDetailPage() {
   }
 
   const handleReadAloud = async () => {
-    if (language === 'te' && (!teluguData?.summary?.length || translating)) {
+    if (language !== 'en' && (!activeTranslation?.summary?.length || translating)) {
       setSpeakError(translateError || t.translateWaitHint)
       return
     }
@@ -574,8 +586,7 @@ export default function ReportDetailPage() {
         {
           role: 'assistant',
           content: replyText,
-          contentEn: replyLang === 'en' ? replyText : undefined,
-          contentTe: replyLang === 'te' ? replyText : undefined,
+          contentByLang: { [replyLang]: replyText },
           sources: payload.sources || [],
           source_details: payload.source_details || [],
           language: replyLang,
@@ -628,10 +639,14 @@ export default function ReportDetailPage() {
         try {
           const formData = new FormData()
           formData.append('file', blob, 'question.webm')
-          const response = await fetch(`${API_URL}/transcribe`, {
-            method: 'POST',
-            body: formData,
-          })
+          const response = await fetchWithRetry(
+            `${API_URL}/transcribe`,
+            {
+              method: 'POST',
+              body: formData,
+            },
+            { timeoutMs: 45000 }
+          )
           const payload = await response.json().catch(() => null)
           if (!response.ok) {
             throw new Error(
@@ -663,20 +678,20 @@ export default function ReportDetailPage() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Link
           to="/dashboard"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-teal-700 hover:text-teal-900"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-[#2F5D8A] hover:text-[#14263D]"
         >
           &larr; {t.backToDashboard}
         </Link>
 
-        {language === 'te' && translating && (
-          <span className="inline-flex items-center gap-2 rounded-full bg-teal-50 border border-teal-200 px-3 py-1 text-xs font-semibold text-teal-800">
-            <span className="h-3 w-3 rounded-full border-2 border-teal-300 border-t-teal-700 animate-spin" />
+        {language !== 'en' && translating && (
+          <span className="inline-flex items-center gap-2 rounded-full bg-[#EBF2F8] border border-[#CFE0EE] px-3 py-1 text-xs font-semibold text-[#2F5D8A]">
+            <span className="h-3 w-3 rounded-full border-2 border-[#CFE0EE] border-t-[#2F5D8A] animate-spin" />
             {translateStatus || t.translating}
           </span>
         )}
       </div>
 
-      {language === 'te' && translateError && (
+      {language !== 'en' && translateError && (
         <div
           role="alert"
           className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2"
@@ -696,19 +711,19 @@ export default function ReportDetailPage() {
       )}
 
       {/* Report Overview Header */}
-      <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-teal-700">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#2A8C82]">
               {t.reportDetail}
             </span>
             {report.pii_redacted && (
-              <span className="whitespace-nowrap rounded-full bg-teal-50 border border-teal-200 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800">
+              <span className="whitespace-nowrap rounded-full bg-[#ECF6F4] border border-[#CFE7E3] px-2.5 py-0.5 text-[11px] font-semibold text-[#2A8C82]">
                 {t.piiRedacted}
               </span>
             )}
             {report.ocr_used && (
-              <span className="whitespace-nowrap rounded-full bg-cyan-50 border border-cyan-200 px-2.5 py-0.5 text-[11px] font-semibold text-cyan-800">
+              <span className="whitespace-nowrap rounded-full bg-[#EBF2F8] border border-[#CFE0EE] px-2.5 py-0.5 text-[11px] font-semibold text-[#2F5D8A]">
                 {t.ocrExtracted}
               </span>
             )}
@@ -718,10 +733,10 @@ export default function ReportDetailPage() {
               </span>
             )}
           </div>
-          <h1 className="mt-1 text-2xl sm:text-3xl font-bold text-slate-900">
+          <h1 className="mt-1 text-2xl sm:text-3xl font-bold text-[#14263D]">
             {displayReportType}
           </h1>
-          <p className="mt-0.5 text-xs text-slate-500">
+          <p className="mt-0.5 text-xs text-[#5C6776]">
             {t.reportDate}: {report.report_date || t.notSpecified}
             {' · '}
             {report.saved ? t.savedToHistory : t.tempSession}
@@ -733,7 +748,7 @@ export default function ReportDetailPage() {
             type="button"
             onClick={handleExportPdf}
             disabled={exportingPdf}
-            className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-xl bg-[#14263D] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-[#1E3554] disabled:opacity-60 transition-colors cursor-pointer"
           >
             {exportingPdf ? t.generatingPdf : t.downloadPdf}
           </button>
@@ -756,23 +771,23 @@ export default function ReportDetailPage() {
         parameters={parameters}
         trendNote={trendNote}
         language={language}
-        translatedQuestions={teluguData?.doctor_questions}
-        translatedTrendNote={teluguData?.trend_note}
+        translatedQuestions={activeTranslation?.doctor_questions}
+        translatedTrendNote={activeTranslation?.trend_note}
         parameterDisplayMap={parameterDisplayMap}
       />
 
       {/* Simple Summary + Read Aloud */}
       {displaySummary.length > 0 && (
-        <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-6">
+        <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-base font-bold text-[#14263D]">
               {t.simpleSummary}
             </h2>
             <button
               type="button"
               onClick={handleReadAloud}
-              disabled={isSpeaking || (language === 'te' && translating)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-60 transition-colors cursor-pointer"
+              disabled={isSpeaking || (language !== 'en' && translating)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#CFE7E3] bg-[#ECF6F4] px-3.5 py-1.5 text-xs font-semibold text-[#2A8C82] hover:bg-[#DEF0EC] disabled:opacity-60 transition-colors cursor-pointer"
             >
               <span aria-hidden="true">🔊</span>
               {isSpeaking ? t.generatingAudio : t.readAloud}
@@ -940,9 +955,9 @@ export default function ReportDetailPage() {
                       <button
                         type="button"
                         onClick={() => setSelectedParam(param)}
-                        className="text-left text-teal-700 hover:text-teal-900 hover:underline decoration-teal-400 underline-offset-2 focus:outline-none focus:ring-2 focus:ring-teal-500 rounded cursor-pointer"
+                        className="text-left text-[#2F5D8A] hover:text-[#14263D] hover:underline decoration-[#2F5D8A]/40 underline-offset-2 focus:outline-none focus:ring-2 focus:ring-[#2F5D8A] rounded cursor-pointer"
                       >
-                        {language === 'te' &&
+                        {language !== 'en' &&
                         parameterDisplayMap[param.test_name]?.display_name
                           ? parameterDisplayMap[param.test_name].display_name
                           : param.test_name}
@@ -1007,8 +1022,8 @@ export default function ReportDetailPage() {
             <h2 className="text-base font-bold text-slate-900">
               {t.chatbotTitle}
             </h2>
-            <p className="text-xs text-slate-500">
-              {t.chatbotSubtitle} ({language === 'te' ? 'తెలుగు' : 'English'})
+            <p className="text-xs text-[#5C6776]">
+              {t.chatbotSubtitle} ({langMeta.native})
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1046,9 +1061,7 @@ export default function ReportDetailPage() {
               chatHistory.map((msg, idx) => {
                 const displayContent =
                   msg.role === 'assistant'
-                    ? language === 'te'
-                      ? msg.contentTe || msg.content
-                      : msg.contentEn || msg.content
+                    ? msg.contentByLang?.[language] || msg.content
                     : msg.content
 
                 const details =

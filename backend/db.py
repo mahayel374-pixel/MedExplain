@@ -210,6 +210,12 @@ def _public_user(doc: dict[str, Any]) -> dict[str, Any]:
         "id": str(doc["id"]),
         "email": doc["email"],
         "name": doc["name"],
+        "preferred_language": doc.get("preferred_language") or "en",
+        "city": doc.get("city") or "",
+        "country": doc.get("country") or "",
+        "gender": doc.get("gender") or "",
+        "dob": doc.get("dob") or "",
+        "settings": doc.get("settings") or {},
         "created_at": doc["created_at"],
     }
 
@@ -218,8 +224,13 @@ def _strip_mongo_id(doc: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in doc.items() if k != "_id"}
 
 
-def create_user(email: str, password: str, name: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Create a new user and a default 'Self' sub-profile."""
+def create_user(
+    email: str,
+    password: str,
+    name: str,
+    preferred_language: str = "en",
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Create a new user and a default 'Self' sub-profile (email only, no phone)."""
     norm_email = email.strip().lower()
     clean_name = name.strip()
     now = _now_iso()
@@ -229,6 +240,12 @@ def create_user(email: str, password: str, name: str) -> tuple[dict[str, Any], d
         "email": norm_email,
         "name": clean_name,
         "password_hash": hash_password(password),
+        "preferred_language": (preferred_language or "en").strip().lower() or "en",
+        "city": "",
+        "country": "",
+        "gender": "",
+        "dob": "",
+        "settings": {},
         "created_at": now,
     }
 
@@ -269,6 +286,28 @@ def get_user_by_id(user_id: str) -> Optional[dict[str, Any]]:
     return _public_user(doc) if doc else None
 
 
+def update_user(user_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Update allowed user account/settings fields (never email password bypass or phone)."""
+    allowed = {"name", "preferred_language", "city", "country", "gender", "dob", "settings"}
+    clean_updates = {k: v for k, v in updates.items() if k in allowed}
+    if not clean_updates:
+        return get_user_by_id(user_id)
+
+    db = _get_db()
+    if db is not None:
+        res = db["users"].update_one({"id": user_id}, {"$set": clean_updates})
+        if res.matched_count == 0:
+            return None
+        doc = db["users"].find_one({"id": user_id})
+        return _public_user(doc) if doc else None
+
+    doc = _mem_users.get(user_id)
+    if not doc:
+        return None
+    doc.update(clean_updates)
+    return _public_user(doc)
+
+
 def create_profile(user_id: str, name: str, relation: str = "Family") -> dict[str, Any]:
     profile_doc = {
         "id": str(uuid.uuid4()),
@@ -306,6 +345,35 @@ def get_profile_for_user(user_id: str, profile_id: str) -> Optional[dict[str, An
         if doc and doc["user_id"] != user_id:
             doc = None
     return _strip_mongo_id(doc) if doc else None
+
+
+def delete_profile(user_id: str, profile_id: str) -> list[str]:
+    """Delete a sub-profile and cascade-delete its reports; returns deleted report_ids."""
+    profiles = list_profiles(user_id)
+    if len(profiles) <= 1:
+        raise ValueError("Cannot delete your only remaining profile.")
+    if not any(p["id"] == profile_id for p in profiles):
+        return []
+
+    db = _get_db()
+    deleted_report_ids: list[str] = []
+    if db is not None:
+        docs = list(db["reports"].find({"user_id": user_id, "profile_id": profile_id}, {"report_id": 1}))
+        deleted_report_ids = [str(d["report_id"]) for d in docs if d.get("report_id")]
+        db["reports"].delete_many({"user_id": user_id, "profile_id": profile_id})
+        db["profiles"].delete_one({"id": profile_id, "user_id": user_id})
+    else:
+        to_remove = [
+            rid
+            for rid, r in _mem_reports.items()
+            if r["user_id"] == user_id and r["profile_id"] == profile_id
+        ]
+        for rid in to_remove:
+            deleted_report_ids.append(rid)
+            del _mem_reports[rid]
+        _mem_profiles.pop(profile_id, None)
+
+    return deleted_report_ids
 
 
 def save_report(user_id: str, profile_id: str, report_data: dict[str, Any]) -> dict[str, Any]:
