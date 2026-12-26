@@ -8,7 +8,13 @@ import pymupdf
 
 logger = logging.getLogger("medexplain.analyzer")
 
-DEFAULT_GROQ_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
+DEFAULT_GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
+FALLBACK_GROQ_VISION_MODELS = (
+    "qwen/qwen3.8-27b",
+    "qwen/qwen3.6-27b",
+    "qwen/qwen3.2-27b",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+)
 
 OCR_SYSTEM_PROMPT = (
     "You are a careful medical document transcription assistant. "
@@ -63,6 +69,39 @@ def render_pdf_pages_as_png(
     return rendered
 
 
+def _is_model_unavailable_error(exc: Exception) -> bool:
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    return (
+        "notfound" in name
+        or "model_not_found" in msg
+        or "model_decommissioned" in msg
+        or "decommissioned" in msg
+        or "does not exist" in msg
+        or "not found" in msg
+    )
+
+
+def _discover_vision_models(client: Any, exclude: set[str]) -> list[str]:
+    """Query Groq's /models endpoint to find active multimodal/vision model IDs."""
+    try:
+        listing = client.models.list()
+        items = getattr(listing, "data", []) or []
+    except Exception:
+        return []
+
+    hints = ("qwen3.8", "qwen3.6", "qwen", "vision", "-vl", "llama-4", "scout", "maverick")
+    discovered: list[str] = []
+    for item in items:
+        model_id = str(getattr(item, "id", "") or "").strip()
+        lower_id = model_id.lower()
+        if not model_id or model_id in exclude:
+            continue
+        if any(hint in lower_id for hint in hints):
+            discovered.append(model_id)
+    return discovered
+
+
 def extract_text_with_groq_vision(
     image_bytes: bytes,
     mime_type: str = "image/png",
@@ -70,35 +109,85 @@ def extract_text_with_groq_vision(
     api_key: str,
     model: Optional[str] = None,
 ) -> str:
-    """Transcribe text from a medical report image using Groq Vision API."""
+    """Transcribe text from a medical report image using Groq Vision API with automatic fallback."""
     from groq import Groq
 
-    chosen_model = (model or "").strip() or DEFAULT_GROQ_VISION_MODEL
+    preferred = (model or "").strip() or DEFAULT_GROQ_VISION_MODEL
+    candidates: list[str] = []
+    for candidate in (preferred, *FALLBACK_GROQ_VISION_MODELS):
+        if candidate and candidate not in candidates:
+            candidates.append(candidate)
+
     b64_data = base64.b64encode(image_bytes).decode("ascii")
     data_url = f"data:{mime_type};base64,{b64_data}"
 
     client = Groq(api_key=api_key)
-    completion = client.chat.completions.create(
-        model=chosen_model,
-        messages=[
-            {"role": "system", "content": OCR_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": (
-                            "Extract the medical report text and lab parameters from this image "
-                            "faithfully in plain text. Omit personal identifiers."
-                        ),
-                    },
-                    {"type": "image_url", "image_url": {"url": data_url}},
-                ],
-            },
-        ],
-        temperature=0.0,
-    )
-    return (completion.choices[0].message.content or "").strip()
+    messages = [
+        {"role": "system", "content": OCR_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": (
+                        "Extract the medical report text and lab parameters from this image "
+                        "faithfully in plain text. Omit personal identifiers."
+                    ),
+                },
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        },
+    ]
+
+    tried: list[str] = []
+    last_error: Optional[Exception] = None
+
+    def _try_model(model_id: str) -> Optional[str]:
+        nonlocal last_error
+        tried.append(model_id)
+        try:
+            completion = client.chat.completions.create(
+                model=model_id,
+                messages=messages,
+                temperature=0.0,
+            )
+            return (completion.choices[0].message.content or "").strip()
+        except Exception as exc:
+            last_error = exc
+            if _is_model_unavailable_error(exc):
+                logger.warning(
+                    "Groq Vision model '%s' unavailable (%s); trying fallback.",
+                    model_id,
+                    type(exc).__name__,
+                )
+                return None
+            raise
+
+    for candidate in candidates:
+        result = _try_model(candidate)
+        if result is not None:
+            return result
+
+    # Last resort: auto-discover any active vision-capable model from Groq's /models endpoint
+    for discovered in _discover_vision_models(client, set(tried)):
+        try:
+            result = _try_model(discovered)
+            if result is not None:
+                return result
+        except Exception as exc:
+            last_error = exc
+            logger.warning(
+                "Discovered Groq model '%s' failed OCR (%s).",
+                discovered,
+                type(exc).__name__,
+            )
+
+    if last_error is not None:
+        raise RuntimeError(
+            f"No working Groq Vision model found (tried: {', '.join(tried)}). "
+            f"Last error: {type(last_error).__name__}."
+        ) from last_error
+    return ""
 
 
 def extract_report_text(
@@ -135,14 +224,14 @@ def extract_report_text(
                     model=vision_model,
                 )
             except Exception as exc:
-                logger.warning("Groq Vision OCR failed for image: %s", type(exc).__name__)
+                logger.warning("Groq Vision OCR failed for image: %s", exc)
                 return {
                     "text": "",
                     "source_type": "image",
                     "page_count": 1,
                     "ocr_used": True,
                     "note": (
-                        f"Could not extract text from this image using Groq Vision OCR ({type(exc).__name__}). "
+                        f"Could not extract text from this image using Groq Vision OCR ({exc}). "
                         "Please try a clearer photo, upload a digital PDF, or verify parameters manually."
                     ),
                 }

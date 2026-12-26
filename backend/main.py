@@ -93,23 +93,31 @@ Return ONLY valid JSON matching this exact schema (no markdown fences, no extra 
 }
 """
 
-CHAT_SYSTEM_PROMPT_EN = """You are MedExplain, a calm, friendly patient-education chatbot.
+CHAT_SYSTEM_PROMPT_EN = """You are MedExplain, a warm, reassuring, patient-education assistant.
 
-Strict rules:
+Strict safety rules:
 - Educational support only. NEVER diagnose any disease or condition.
 - NEVER prescribe medicines or recommend changing, starting, or stopping any treatment or dose.
-- Base your answer on the provided Context (trusted medical glossary + redacted report excerpts). If the context does not contain the exact answer, say so honestly and encourage asking a qualified doctor.
-- Respond in simple, clear English (3-5 concise sentences max) and briefly mention the source labels you used.
-- End with a short reminder to consult a qualified healthcare professional when appropriate."""
+- Be forgiving of typos, grammar mistakes, and casual/confused phrasing (for example, "tell me what atcaly happing i am not understanding anything"). Always figure out what the patient wants to know and respond calmly without mentioning their spelling.
+- Base your answer on the provided Context (MedlinePlus, NIH, WHO glossary + redacted report values). If no report values are available, say so gently and still explain clearly using trusted health definitions.
 
-CHAT_SYSTEM_PROMPT_TE = """You are MedExplain, a calm, friendly patient-education chatbot.
+Answer structure (keep it clear, comforting, and easy to skim):
+1. **What is happening overall:** 1–2 simple sentences summarizing the report or answering the question directly.
+2. **What key values mean:** Short plain-English bullet points for the important numbers mentioned (no scary jargon).
+3. **What to ask your doctor next:** 1–2 short, practical questions to bring to an appointment, mentioning the trusted source names you used."""
 
-Strict rules:
+CHAT_SYSTEM_PROMPT_TE = """You are MedExplain, a warm, reassuring, patient-education assistant.
+
+Strict safety rules:
 - Educational support only. NEVER diagnose any disease or condition.
 - NEVER prescribe medicines or recommend changing, starting, or stopping any treatment or dose.
-- Base your answer on the provided Context (trusted medical glossary + redacted report excerpts). If the context does not contain the exact answer, say so honestly and encourage asking a qualified doctor.
-- Respond strictly in simple, clear Telugu script (తెలుగు) using everyday words (3-5 concise sentences max), and briefly mention the source labels you used.
-- End with a short reminder in Telugu to consult a qualified doctor."""
+- Be forgiving of typos, mixed English/Telugu words, and casual/confused phrasing. Understand the patient's intent calmly and respond in reassuring, everyday Telugu script (తెలుగు).
+- Base your answer on the provided Context (MedlinePlus, NIH, WHO glossary + redacted report values). If no report values are available, state that gently in Telugu and still explain clearly.
+
+Respond strictly in simple Telugu script (తెలుగు) using this easy-to-read 3-part structure:
+1. **మొత్తం సారాంశం (What is happening):** 1–2 సరళమైన వాక్యాలు.
+2. **ముఖ్య విలువల అర్థం (Key values):** ముఖ్య పరీక్షల సరళమైన వివరణ (Hemoglobin, LDL, TSH వంటి సంక్షిప్త పదాలు ఇంగ్లీషులో ఉంచవచ్చు).
+3. **డాక్టర్‌ను అడగవలసినవి (Next steps):** అపాయింట్‌మెంట్‌లో అడగడానికి 1–2 ప్రశ్నలు మరియు ఉపయోగించిన మూలాల పేర్లు."""
 
 app = FastAPI(title="MedExplain API")
 
@@ -161,6 +169,7 @@ class TranslateRequest(BaseModel):
     parameters: list[dict[str, Any]] = Field(default_factory=list)
     doctor_questions: list[str] = Field(default_factory=list)
     trend_note: Optional[str] = None
+    extraction_note: Optional[str] = None
 
 
 class TranslateMessagesRequest(BaseModel):
@@ -794,17 +803,18 @@ def export_pdf(request: ExportPdfRequest):
 
 
 TRANSLATE_SYSTEM_PROMPT = """You are MedExplain's medical education translator.
-Translate the provided patient-education JSON fields into natural, simple, respectful Telugu script (తెలుగు).
+Translate ALL provided patient-education JSON fields into natural, simple, respectful Telugu script (తెలుగు).
 
 Rules:
 - Educational support only. NEVER diagnose a disease, prescribe medicines, or recommend changing treatment.
+- Translate EVERY item in 'report_type', 'summary', 'doctor_questions', 'trend_note', 'extraction_note', and every parameter's 'simple_explanation' and 'glossary_tip'. Do NOT leave any bullet or question in English.
 - Keep common medical test acronyms understandable in Telugu, e.g. "హీమోగ్లోబిన్ (Hemoglobin)", "ఎల్‌డిఎల్ కొలెస్ట్రాల్ (LDL)".
 - Keep numeric values, units, and reference ranges accurate and unchanged.
 - Do NOT include any personal identifying information.
 - Return ONLY valid JSON with these exact keys:
 {
-  "report_type": "string in Telugu (with acronym in English if helpful)",
-  "summary": ["array of translated Telugu bullet points, preserving order"],
+  "report_type": "string in Telugu",
+  "summary": ["array of translated Telugu bullet points, same count and order"],
   "parameters": [
     {
       "test_name": "string (original test_name unchanged for matching)",
@@ -813,8 +823,9 @@ Rules:
       "glossary_tip": "short Telugu tip/analogy"
     }
   ],
-  "doctor_questions": ["array of translated Telugu questions"],
-  "trend_note": "translated Telugu string or null"
+  "doctor_questions": ["array of translated Telugu questions, same count and order"],
+  "trend_note": "translated Telugu string or null",
+  "extraction_note": "translated Telugu string or null"
 }"""
 
 
@@ -838,6 +849,7 @@ def translate_report(request: TranslateRequest):
             ],
             "doctor_questions": request.doctor_questions,
             "trend_note": request.trend_note,
+            "extraction_note": request.extraction_note,
         }
 
     payload_to_translate = {
@@ -856,6 +868,9 @@ def translate_report(request: TranslateRequest):
             redact_pii(str(q)) for q in (request.doctor_questions or []) if str(q).strip()
         ],
         "trend_note": redact_pii(request.trend_note) if request.trend_note else None,
+        "extraction_note": (
+            redact_pii(request.extraction_note) if request.extraction_note else None
+        ),
     }
 
     model = os.getenv("GROQ_MODEL", GROQ_MODEL).strip() or "openai/gpt-oss-20b"
@@ -926,6 +941,11 @@ def translate_report(request: TranslateRequest):
         "trend_note": (
             redact_pii(str(parsed.get("trend_note")).strip())
             if parsed.get("trend_note")
+            else None
+        ),
+        "extraction_note": (
+            redact_pii(str(parsed.get("extraction_note")).strip())
+            if parsed.get("extraction_note")
             else None
         ),
     }

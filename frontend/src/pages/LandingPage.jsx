@@ -60,32 +60,32 @@ const COMPARISON_ROWS = [
   {
     feature: 'PII Auto-Redaction before AI & tracing',
     medexplain: 'Built-in automatically',
-    chatgpt: 'Manual editing required',
+    generic: 'Manual editing required',
   },
   {
     feature: 'Trusted Medical Citations (MedlinePlus / NIH / WHO)',
     medexplain: 'Clickable RAG source badges',
-    chatgpt: 'Generic / ungrounded responses',
+    generic: 'Generic / ungrounded responses',
   },
   {
     feature: 'Lab Range Verification & Visual Range Bars',
     medexplain: 'Deterministic math check + bar',
-    chatgpt: 'LLM text estimate only',
+    generic: 'Text estimate only',
   },
   {
     feature: 'Family Sub-Profiles & Historical Trend Charts',
     medexplain: 'Isolated profiles + Recharts',
-    chatgpt: 'Mixed single chat thread',
+    generic: 'Mixed single chat thread',
   },
   {
     feature: 'Pre-Visit Doctor Prep Card PDF Export',
     medexplain: 'One-click downloadable PDF',
-    chatgpt: 'Copy-paste plain text',
+    generic: 'Copy-paste plain text',
   },
   {
     feature: 'Bilingual English / తెలుగు + Voice Q&A + Read Aloud',
     medexplain: 'Built-in Whisper + gTTS sync',
-    chatgpt: 'No dedicated report UI',
+    generic: 'No dedicated report UI',
   },
 ]
 
@@ -96,7 +96,7 @@ export default function LandingPage() {
     <div className="flex-1 flex flex-col">
       {/* Hero Section */}
       <section className="relative overflow-hidden bg-gradient-to-b from-teal-50/90 via-cyan-50/40 to-slate-50 border-b border-slate-200/70">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 py-16 sm:py-22 grid gap-12 lg:grid-cols-12 items-center">
+        <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-16 sm:py-20 grid gap-12 lg:grid-cols-12 items-center">
           <div className="lg:col-span-7 space-y-6">
             <span className="inline-flex items-center gap-2 rounded-full bg-white border border-teal-200 px-3.5 py-1 text-xs font-semibold text-teal-800 shadow-xs">
               <span className="h-2 w-2 rounded-full bg-teal-500" />
@@ -237,8 +237,8 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* Why MedExplain vs ChatGPT */}
-      <section className="mx-auto max-w-6xl px-4 sm:px-6 pt-14 pb-6 w-full">
+      {/* Why MedExplain */}
+      <section className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-14 pb-6">
         <div className="rounded-3xl bg-white border border-slate-200 shadow-sm overflow-hidden">
           <div className="px-6 sm:px-8 py-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 bg-gradient-to-r from-slate-50 to-teal-50/40">
             <div>
@@ -246,11 +246,11 @@ export default function LandingPage() {
                 Purpose-Built Healthcare UX
               </p>
               <h2 className="mt-1 text-2xl sm:text-3xl font-bold text-slate-900">
-                Why MedExplain vs. ChatGPT?
+                Why MedExplain?
               </h2>
             </div>
             <p className="text-xs sm:text-sm text-slate-600 max-w-md">
-              General chat tools aren&apos;t built for sensitive lab reports,
+              General AI tools aren&apos;t built for sensitive lab reports,
               multilingual families, or repeatable clinical verification.
             </p>
           </div>
@@ -261,7 +261,7 @@ export default function LandingPage() {
                 <tr className="bg-slate-50/80 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-600">
                   <th className="px-6 py-3">Capability</th>
                   <th className="px-6 py-3 text-teal-800">MedExplain</th>
-                  <th className="px-6 py-3 text-slate-500">Generic ChatGPT</th>
+                  <th className="px-6 py-3 text-slate-500">Generic AI Tools</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -274,7 +274,7 @@ export default function LandingPage() {
                       ✓ {row.medexplain}
                     </td>
                     <td className="px-6 py-3.5 text-slate-500">
-                      {row.chatgpt}
+                      {row.generic}
                     </td>
                   </tr>
                 ))}
@@ -285,7 +285,7 @@ export default function LandingPage() {
       </section>
 
       {/* Problem Statement */}
-      <section className="mx-auto max-w-6xl px-4 sm:px-6 py-10 w-full">
+      <section className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-10">
         <div className="rounded-3xl bg-slate-900 text-white p-8 sm:p-10 grid gap-6 md:grid-cols-12 items-center">
           <div className="md:col-span-4">
             <p className="text-xs font-semibold uppercase tracking-wider text-teal-300">
@@ -309,7 +309,7 @@ export default function LandingPage() {
       </section>
 
       {/* 3-Step How It Works */}
-      <section className="mx-auto max-w-6xl px-4 sm:px-6 py-10 w-full">
+      <section className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-10">
         <div className="text-center max-w-2xl mx-auto mb-10">
           <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">
             How It Works
@@ -341,7 +341,7 @@ export default function LandingPage() {
 
       {/* Feature Highlights */}
       <section className="bg-white border-t border-slate-200 py-14">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+        <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
           <div className="max-w-2xl mb-10">
             <p className="text-xs font-semibold uppercase tracking-wider text-teal-700">
               Built for Patients &amp; Families

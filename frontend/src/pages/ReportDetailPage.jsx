@@ -7,8 +7,52 @@ import GlossaryModal from '../components/GlossaryModal.jsx'
 import RangeBar from '../components/RangeBar.jsx'
 import StatusPill from '../components/StatusPill.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
+import { fetchWithRetry } from '../utils/fetchWithRetry.js'
 import { API_URL, formatDisplayValue } from '../utils/formatters.js'
 import { getText } from '../utils/i18n.js'
+
+function getTranslationCacheKey(report, trendNote) {
+  if (!report) return ''
+  const raw = JSON.stringify({
+    rt: report.report_type || '',
+    s: report.summary || [],
+    en: report.extraction_note || '',
+    tn: trendNote || '',
+    p: (report.parameters || []).map((p) => [
+      p.test_name,
+      p.value,
+      p.unit,
+      p.ref_range,
+      p.status,
+      p.simple_explanation,
+      p.glossary_tip,
+    ]),
+  })
+  let hash = 0
+  for (let i = 0; i < raw.length; i += 1) {
+    hash = (hash * 31 + raw.charCodeAt(i)) | 0
+  }
+  return `medexplain_te_v1_${report.report_id || 'tmp'}_${Math.abs(hash)}`
+}
+
+function readCachedTelugu(key) {
+  if (!key) return null
+  try {
+    const item = localStorage.getItem(key)
+    return item ? JSON.parse(item) : null
+  } catch {
+    return null
+  }
+}
+
+function writeCachedTelugu(key, data) {
+  if (!key || !data) return
+  try {
+    localStorage.setItem(key, JSON.stringify(data))
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 function publisherBadgeClass(publisher = '') {
   const pub = publisher.toLowerCase()
@@ -38,10 +82,12 @@ export default function ReportDetailPage() {
 
   const [selectedParam, setSelectedParam] = useState(null)
 
-  // Telugu translation cache for the current report
+  // Telugu translation cache for the current report (React state + localStorage)
   const [teluguData, setTeluguData] = useState(null)
   const [translating, setTranslating] = useState(false)
+  const [translateStatus, setTranslateStatus] = useState('')
   const [translateError, setTranslateError] = useState('')
+  const [translateRetryTick, setTranslateRetryTick] = useState(0)
 
   // Manual parameter editing / verification state
   const [isEditingParams, setIsEditingParams] = useState(false)
@@ -63,6 +109,7 @@ export default function ReportDetailPage() {
   const [question, setQuestion] = useState('')
   const [chatHistory, setChatHistory] = useState([])
   const [chatLoading, setChatLoading] = useState(false)
+  const [chatRetryNote, setChatRetryNote] = useState('')
   const [chatTranslating, setChatTranslating] = useState(false)
   const [chatError, setChatError] = useState('')
   const [isRecording, setIsRecording] = useState(false)
@@ -79,16 +126,23 @@ export default function ReportDetailPage() {
     return map
   }, [teluguData])
 
+  const translationCacheKey = useMemo(
+    () => getTranslationCacheKey(report, trendNote),
+    [report, trendNote]
+  )
+
   // Reset report-scoped transient UI whenever route id or active profile changes
   useEffect(() => {
     setSelectedParam(null)
     setTeluguData(null)
     setTranslateError('')
+    setTranslateStatus('')
     setIsEditingParams(false)
     setDraftParams([])
     setEditError('')
     setChatHistory([])
     setChatError('')
+    setChatRetryNote('')
     setSpeakError('')
     setExportError('')
     setQuestion('')
@@ -107,28 +161,43 @@ export default function ReportDetailPage() {
     })
   }, [language])
 
-  // Auto-translate report content into actual Telugu when Telugu mode is toggled on
+  // Auto-translate ALL visible report content into Telugu (fast single batch + localStorage cache)
   useEffect(() => {
-    if (language !== 'te' || !report || teluguData || translating) return
+    if (language !== 'te' || !report || translating) return
+    if (teluguData) return
+
+    const cached = readCachedTelugu(translationCacheKey)
+    if (cached && Array.isArray(cached.summary) && cached.summary.length > 0) {
+      setTeluguData(cached)
+      setTranslateError('')
+      return
+    }
+
     let cancelled = false
 
     const fetchTeluguTranslation = async () => {
       setTranslating(true)
+      setTranslateStatus(t.translating)
       setTranslateError('')
       try {
         const defaultQuestions = buildDoctorQuestions(report.parameters || [])
-        const response = await fetch(`${API_URL}/translate`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            target_language: 'te',
-            report_type: report.report_type || 'General Lab Report',
-            summary: report.summary || [],
-            parameters: report.parameters || [],
-            doctor_questions: defaultQuestions,
-            trend_note: trendNote || null,
-          }),
-        })
+        const response = await fetchWithRetry(
+          `${API_URL}/translate`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              target_language: 'te',
+              report_type: report.report_type || 'General Lab Report',
+              summary: report.summary || [],
+              parameters: report.parameters || [],
+              doctor_questions: defaultQuestions,
+              trend_note: trendNote || null,
+              extraction_note: report.extraction_note || null,
+            }),
+          },
+          { timeoutMs: 45000, onRetry: (msg) => setTranslateStatus(msg) }
+        )
         const payload = await response.json().catch(() => null)
         if (!response.ok) {
           throw new Error(
@@ -137,6 +206,7 @@ export default function ReportDetailPage() {
         }
         if (!cancelled) {
           setTeluguData(payload)
+          writeCachedTelugu(translationCacheKey, payload)
         }
       } catch (err) {
         if (!cancelled) {
@@ -146,7 +216,10 @@ export default function ReportDetailPage() {
           )
         }
       } finally {
-        if (!cancelled) setTranslating(false)
+        if (!cancelled) {
+          setTranslating(false)
+          setTranslateStatus('')
+        }
       }
     }
 
@@ -154,7 +227,16 @@ export default function ReportDetailPage() {
     return () => {
       cancelled = true
     }
-  }, [language, report, teluguData, translating, trendNote])
+  }, [
+    language,
+    report,
+    teluguData,
+    translating,
+    trendNote,
+    translationCacheKey,
+    translateRetryTick,
+    t.translating,
+  ])
 
   // Seamlessly translate existing assistant chat replies whenever English <-> Telugu is toggled
   useEffect(() => {
@@ -170,14 +252,18 @@ export default function ReportDetailPage() {
       setChatTranslating(true)
       try {
         const sourceTexts = missing.map(({ msg }) => msg.content)
-        const response = await fetch(`${API_URL}/translate-messages`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            messages: sourceTexts,
-            target_language: language,
-          }),
-        })
+        const response = await fetchWithRetry(
+          `${API_URL}/translate-messages`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              messages: sourceTexts,
+              target_language: language,
+            }),
+          },
+          { timeoutMs: 40000, retries: 1 }
+        )
         const payload = await response.json().catch(() => null)
         if (!response.ok || !Array.isArray(payload?.messages)) return
         if (cancelled) return
@@ -251,6 +337,10 @@ export default function ReportDetailPage() {
     language === 'te' && teluguData?.report_type
       ? teluguData.report_type
       : report.report_type || 'General Lab Report'
+  const displayExtractionNote =
+    language === 'te' && teluguData?.extraction_note
+      ? teluguData.extraction_note
+      : report.extraction_note
   const prescriptionCodes = report.prescription_codes || []
 
   const buildReportContextSnippet = () => {
@@ -367,14 +457,18 @@ export default function ReportDetailPage() {
     setExportingPdf(true)
     setExportError('')
     try {
-      const response = await fetch(`${API_URL}/export-pdf`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          report,
-          trend_note: trendNote || undefined,
-        }),
-      })
+      const response = await fetchWithRetry(
+        `${API_URL}/export-pdf`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            report,
+            trend_note: trendNote || undefined,
+          }),
+        },
+        { timeoutMs: 45000 }
+      )
       if (!response.ok) {
         const payload = await response.json().catch(() => null)
         throw new Error(
@@ -408,11 +502,15 @@ export default function ReportDetailPage() {
     setIsSpeaking(true)
     setSpeakError('')
     try {
-      const response = await fetch(`${API_URL}/speak`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: summaryText, language }),
-      })
+      const response = await fetchWithRetry(
+        `${API_URL}/speak`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: summaryText, language }),
+        },
+        { timeoutMs: 45000 }
+      )
       if (!response.ok) {
         const payload = await response.json().catch(() => null)
         throw new Error(
@@ -442,23 +540,28 @@ export default function ReportDetailPage() {
     setChatHistory(nextHistory)
     setQuestion('')
     setChatLoading(true)
+    setChatRetryNote('')
     setChatError('')
 
     try {
       const headers = { 'Content-Type': 'application/json' }
       if (token) headers.Authorization = `Bearer ${token}`
 
-      const response = await fetch(`${API_URL}/chat`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          report_id: report.report_id || null,
-          question: trimmed,
-          language,
-          history: chatHistory.map(({ role, content }) => ({ role, content })),
-          report_context: buildReportContextSnippet(),
-        }),
-      })
+      const response = await fetchWithRetry(
+        `${API_URL}/chat`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            report_id: report.report_id || null,
+            question: trimmed,
+            language,
+            history: chatHistory.map(({ role, content }) => ({ role, content })),
+            report_context: buildReportContextSnippet(),
+          }),
+        },
+        { timeoutMs: 45000, onRetry: (msg) => setChatRetryNote(msg) }
+      )
       const payload = await response.json().catch(() => null)
       if (!response.ok) {
         throw new Error(payload?.detail || `Chat failed (${response.status}).`)
@@ -482,6 +585,7 @@ export default function ReportDetailPage() {
       setChatError(err.message || 'Could not reach the chatbot service.')
     } finally {
       setChatLoading(false)
+      setChatRetryNote('')
     }
   }
 
@@ -555,7 +659,7 @@ export default function ReportDetailPage() {
   }
 
   return (
-    <main className="flex-1 mx-auto w-full max-w-5xl px-4 sm:px-6 py-8 space-y-6">
+    <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-8 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Link
           to="/dashboard"
@@ -567,7 +671,7 @@ export default function ReportDetailPage() {
         {language === 'te' && translating && (
           <span className="inline-flex items-center gap-2 rounded-full bg-teal-50 border border-teal-200 px-3 py-1 text-xs font-semibold text-teal-800">
             <span className="h-3 w-3 rounded-full border-2 border-teal-300 border-t-teal-700 animate-spin" />
-            {t.translating}
+            {translateStatus || t.translating}
           </span>
         )}
       </div>
@@ -575,9 +679,19 @@ export default function ReportDetailPage() {
       {language === 'te' && translateError && (
         <div
           role="alert"
-          className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-900"
+          className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2"
         >
-          {translateError}
+          <span>{translateError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setTranslateError('')
+              setTranslateRetryTick((n) => n + 1)
+            }}
+            className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-1 font-semibold text-amber-900 hover:bg-amber-200 cursor-pointer"
+          >
+            Retry Translation
+          </button>
         </div>
       )}
 
@@ -630,10 +744,10 @@ export default function ReportDetailPage() {
       </section>
 
       {/* Extraction / OCR Note */}
-      {report.extraction_note && (
+      {displayExtractionNote && (
         <div className="rounded-2xl bg-amber-50 border border-amber-200 px-5 py-4 text-sm text-amber-900">
           <p className="font-semibold">{t.extractionNoteTitle}</p>
-          <p className="mt-1">{report.extraction_note}</p>
+          <p className="mt-1">{displayExtractionNote}</p>
         </div>
       )}
 
@@ -1002,7 +1116,7 @@ export default function ReportDetailPage() {
             {chatLoading && (
               <div className="flex justify-start">
                 <div className="rounded-2xl bg-white border border-slate-200 px-4 py-2.5 text-sm text-slate-500">
-                  {t.thinking}
+                  {chatRetryNote || t.thinking}
                 </div>
               </div>
             )}
