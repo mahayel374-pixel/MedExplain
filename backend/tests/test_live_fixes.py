@@ -120,8 +120,15 @@ def test_landing_page_has_no_chatgpt_mentions():
     assert "Generic AI Tools" in landing
 
 
-def test_chat_prompts_are_spelling_tolerant_and_structured():
-    assert "typos" in main.CHAT_SYSTEM_PROMPT_EN.lower()
-    assert "What is happening overall" in main.CHAT_SYSTEM_PROMPT_EN
-    assert "typos" in main.CHAT_SYSTEM_PROMPT_TE.lower()
-    assert "మొత్తం సారాంశం" in main.CHAT_SYSTEM_PROMPT_TE
+def test_chat_prompts_are_natural_and_spelling_tolerant():
+    for prompt in (main.CHAT_SYSTEM_PROMPT_EN, main.CHAT_SYSTEM_PROMPT_TE):
+        lower = prompt.lower()
+        assert "typos" in lower
+        assert "naturally and conversationally" in lower
+        assert "no forced headings" in lower
+        assert "medlineplus/nih/who" in lower
+        assert "never diagnose" in lower
+        assert "only when relevant" in lower
+    assert "What is happening overall" not in main.CHAT_SYSTEM_PROMPT_EN
+    assert "మొత్తం సారాంశం" not in main.CHAT_SYSTEM_PROMPT_TE
+    assert "తెలుగు" in main.CHAT_SYSTEM_PROMPT_TE
