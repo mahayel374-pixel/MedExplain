@@ -1,6 +1,24 @@
+export const SUPPORTED_LANGUAGES = [
+  { code: 'en', label: 'English', native: 'English' },
+  { code: 'te', label: 'Telugu', native: 'తెలుగు' },
+  { code: 'hi', label: 'Hindi', native: 'हिन्दी' },
+  { code: 'ta', label: 'Tamil', native: 'தமிழ்' },
+  { code: 'kn', label: 'Kannada', native: 'ಕನ್ನಡ' },
+  { code: 'ml', label: 'Malayalam', native: 'മലയാളം' },
+  { code: 'mr', label: 'Marathi', native: 'मराठी' },
+  { code: 'ur', label: 'Urdu', native: 'اردو' },
+]
+
+export function getLanguageMeta(code) {
+  return (
+    SUPPORTED_LANGUAGES.find((lang) => lang.code === code) ||
+    SUPPORTED_LANGUAGES[0]
+  )
+}
+
 export const UI_TEXT = {
   en: {
-    backToDashboard: 'Back to Dashboard',
+    backToDashboard: 'Back to Overview',
     reportDetail: 'Report Detail',
     piiRedacted: 'PII Redacted',
     ocrExtracted: 'Groq Vision OCR',
@@ -22,8 +40,8 @@ export const UI_TEXT = {
     simpleSummary: 'Simple Summary',
     readAloud: 'Read Aloud',
     generatingAudio: 'Generating audio...',
-    translating: 'Translating to Telugu...',
-    translateWaitHint: 'Wait for Telugu translation to finish before playing Telugu audio.',
+    translating: 'Translating report...',
+    translateWaitHint: 'Wait for translation to finish before playing audio.',
     testParameters: 'Test Parameters',
     clickGlossaryHint: 'Click any test name to open a plain-language glossary card',
     editVerify: 'Edit / Verify',
@@ -31,7 +49,8 @@ export const UI_TEXT = {
     saveVerify: 'Save & Re-Verify',
     savingVerify: 'Saving...',
     cancel: 'Cancel',
-    noParamsYet: 'No parameters were extracted automatically. You can add them manually using "Edit / Verify" or ask general questions in the chatbot below.',
+    noParamsYet:
+      'No parameters were extracted automatically. You can add them manually using "Edit / Verify" or ask general questions in the assistant below.',
     colParam: 'Test Parameter',
     colValue: 'Value',
     colRange: 'Lab Range',
@@ -41,16 +60,20 @@ export const UI_TEXT = {
     glossaryTitle: 'Glossary Card',
     inSimpleTerms: 'In Simple Terms',
     glossaryTip: 'Glossary Tip',
-    glossaryDisclaimer: 'Educational note only — discuss this result with a qualified healthcare professional.',
+    glossaryDisclaimer:
+      'Educational note only — discuss this result with a qualified healthcare professional.',
     rxDecoderTitle: 'Prescription Shorthand Decoder',
-    rxDecoderNote: 'Educational reference only — never change dosing without consulting your doctor or pharmacist.',
-    chatbotTitle: 'Ask MedExplain Chatbot',
-    chatbotSubtitle: 'Answers grounded in MedlinePlus, NIH, WHO & your redacted report',
+    rxDecoderNote:
+      'Educational reference only — never change dosing without consulting your doctor or pharmacist.',
+    chatbotTitle: 'Ask MedExplain Assistant',
+    chatbotSubtitle:
+      'Answers grounded in MedlinePlus, NIH, WHO & your redacted report',
     faissActive: 'FAISS + trusted web sources active',
     glossaryFallbackActive: 'MedlinePlus / NIH / WHO glossary active',
-    chatbotEmpty: 'Ask a follow-up question about your report, or tap a starter prompt below.',
+    chatbotEmpty:
+      'Ask a follow-up question about your report, or tap a starter prompt below.',
     chatbotPlaceholder: 'Type your question about this report...',
-    translatingChat: 'Syncing chat to Telugu...',
+    translatingChat: 'Syncing chat language...',
     sourcesLabel: 'Sources',
     starterPrompts: [
       'What does Hemoglobin measure?',
@@ -99,24 +122,28 @@ export const UI_TEXT = {
     saveVerify: 'సేవ్ చేసి ధృవీకరించు',
     savingVerify: 'సేవ్ అవుతోంది...',
     cancel: 'రద్దు చేయి',
-    noParamsYet: 'పరీక్షా విలువలు స్వయంచాలకంగా రాలేదు. "సవరించు / ధృవీకరించు" ద్వారా మాన్యువల్‌గా జోడించండి లేదా క్రింద చాట్‌బాట్‌లో ప్రశ్న అడగండి.',
+    noParamsYet:
+      'పరీక్షా విలువలు స్వయంచాలకంగా రాలేదు. "సవరించు / ధృవీకరించు" ద్వారా మాన్యువల్‌గా జోడించండి లేదా క్రింద చాట్‌బాట్‌లో ప్రశ్న అడగండి.',
     colParam: 'పరీక్ష పేరు',
     colValue: 'విలువ',
     colRange: 'ల్యాబ్ పరిధి',
     colVisual: 'రేంజ్ బార్',
     colStatus: 'స్థితి',
-    notStated: 'పేర్కొనబడలేదు',
+    notStated: 'పేర్కొనబలేదు',
     glossaryTitle: 'పదకోశ కార్డ్',
     inSimpleTerms: 'సరళంగా చెప్పాలంటే',
     glossaryTip: 'గుర్తుంచుకోవడానికి చిట్కా',
-    glossaryDisclaimer: 'ఇది కేవలం విద్యా సమాచారం మాత్రమే — దయచేసి అర్హత కలిగిన డాక్టర్‌తో చర్చించండి.',
+    glossaryDisclaimer:
+      'ఇది కేవలం విద్యా సమాచారం మాత్రమే — దయచేసి అర్హత కలిగిన డాక్టర్‌తో చర్చించండి.',
     rxDecoderTitle: 'మందుల షార్ట్‌హ్యాండ్ వివరణ',
-    rxDecoderNote: 'కేవలం విద్యా సమాచారం — డాక్టర్ లేదా ఫార్మసిస్ట్‌ను అడగకుండా డోస్ మార్చవద్దు.',
+    rxDecoderNote:
+      'కేవలం విద్యా సమాచారం — డాక్టర్ లేదా ఫార్మసిస్ట్‌ను అడగకుండా డోస్ మార్చవద్దు.',
     chatbotTitle: 'MedExplain చాట్‌బాట్‌ను అడగండి',
     chatbotSubtitle: 'MedlinePlus, NIH, WHO మరియు మీ రిపోర్ట్ ఆధారంగా సమాధానాలు',
     faissActive: 'FAISS + నమ్మకమైన వైద్య మూలాలు సిద్ధంగా ఉన్నాయి',
     glossaryFallbackActive: 'MedlinePlus / NIH / WHO పదకోశం అందుబాటులో ఉంది',
-    chatbotEmpty: 'మీ రిపోర్ట్ గురించి ఏదైనా ప్రశ్న అడగండి లేదా క్రింది సూచనను ఎంచుకోండి.',
+    chatbotEmpty:
+      'మీ రిపోర్ట్ గురించి ఏదైనా ప్రశ్న అడగండి లేదా క్రింది సూచనను ఎంచుకోండి.',
     chatbotPlaceholder: 'మీ ప్రశ్నను ఇక్కడ టైప్ చేయండి...',
     translatingChat: 'చాట్‌ను తెలుగులోకి అనువదిస్తోంది...',
     sourcesLabel: 'మూలాలు',
@@ -138,5 +165,6 @@ export const UI_TEXT = {
 }
 
 export function getText(language) {
-  return UI_TEXT[language === 'te' ? 'te' : 'en']
+  if (language === 'te') return UI_TEXT.te
+  return UI_TEXT.en
 }

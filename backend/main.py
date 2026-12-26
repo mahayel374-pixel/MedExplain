@@ -132,10 +132,59 @@ app.add_middleware(
 Instrumentator().instrument(app).expose(app, endpoint="/metrics")
 
 
+SUPPORTED_LANGUAGES: dict[str, str] = {
+    "en": "English",
+    "te": "Telugu script (తెలుగు)",
+    "hi": "Hindi script (हिन्दी)",
+    "ta": "Tamil script (தமிழ்)",
+    "kn": "Kannada script (ಕನ್ನಡ)",
+    "ml": "Malayalam script (മലയാളം)",
+    "mr": "Marathi script (मराठी)",
+    "ur": "Urdu script (اردو)",
+}
+
+
+def _normalize_lang(raw: Optional[str]) -> str:
+    code = (raw or "en").strip().lower()
+    return code if code in SUPPORTED_LANGUAGES else "en"
+
+
+def _chat_system_prompt(language_code: str) -> str:
+    lang = _normalize_lang(language_code)
+    if lang == "en":
+        return CHAT_SYSTEM_PROMPT_EN
+    if lang == "te":
+        return CHAT_SYSTEM_PROMPT_TE
+    label = SUPPORTED_LANGUAGES[lang]
+    return (
+        f"You are MedExplain, a warm, reassuring, patient-education assistant.\n\n"
+        f"Strict safety rules:\n"
+        f"- Educational support only. NEVER diagnose any disease or condition.\n"
+        f"- NEVER prescribe medicines or recommend changing, starting, or stopping any treatment or dose.\n"
+        f"- Be forgiving of typos, mixed-language phrasing, and casual questions.\n"
+        f"- Base your answer on the provided Context (MedlinePlus, NIH, WHO glossary + redacted report values).\n\n"
+        f"Respond strictly in natural, simple {label} using this 3-part structure:\n"
+        f"1. Overall summary (1–2 simple sentences).\n"
+        f"2. Key values explained simply (keep short English acronyms like Hemoglobin, LDL, TSH recognizable).\n"
+        f"3. Questions to ask your doctor next (plus mention the trusted source names used)."
+    )
+
+
 class RegisterRequest(BaseModel):
     email: str
     password: str
     name: str
+    preferred_language: str = "en"
+
+
+class UpdateAccountRequest(BaseModel):
+    name: Optional[str] = None
+    preferred_language: Optional[str] = None
+    city: Optional[str] = None
+    country: Optional[str] = None
+    gender: Optional[str] = None
+    dob: Optional[str] = None
+    settings: Optional[dict[str, Any]] = None
 
 
 class LoginRequest(BaseModel):
@@ -437,12 +486,60 @@ def register(request: RegisterRequest):
         )
 
     try:
-        user, default_profile = db.create_user(email=email, password=password, name=name)
+        user, default_profile = db.create_user(
+            email=email,
+            password=password,
+            name=name,
+            preferred_language=_normalize_lang(request.preferred_language),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     token = db.create_access_token(user_id=user["id"], email=user["email"])
     return {"token": token, "user": user, "profiles": [default_profile]}
+
+
+@app.get("/auth/me")
+def get_me(authorization: Optional[str] = Header(default=None)):
+    user = _require_user(authorization)
+    return {"user": user, "profiles": db.list_profiles(user["id"])}
+
+
+@app.patch("/auth/me")
+def update_me(
+    request: UpdateAccountRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    updates: dict[str, Any] = {}
+    if request.name is not None:
+        clean_name = request.name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Full name cannot be empty.")
+        updates["name"] = clean_name
+    if request.preferred_language is not None:
+        updates["preferred_language"] = _normalize_lang(request.preferred_language)
+    if request.city is not None:
+        updates["city"] = request.city.strip()
+    if request.country is not None:
+        updates["country"] = request.country.strip()
+    if request.gender is not None:
+        updates["gender"] = request.gender.strip()
+    if request.dob is not None:
+        updates["dob"] = request.dob.strip()
+    if isinstance(request.settings, dict):
+        # Never accept arbitrary phone fields into user settings
+        sanitized_settings = {
+            k: v
+            for k, v in request.settings.items()
+            if "phone" not in str(k).lower() and "mobile" not in str(k).lower()
+        }
+        updates["settings"] = sanitized_settings
+
+    updated = db.update_user(user["id"], updates)
+    if not updated:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return {"user": updated}
 
 
 @app.post("/auth/login")
@@ -476,6 +573,27 @@ def add_profile(
         raise HTTPException(status_code=400, detail="Profile name is required.")
     profile = db.create_profile(user_id=user["id"], name=name, relation=request.relation)
     return {"profile": profile}
+
+
+@app.delete("/profiles/{profile_id}")
+def remove_profile(
+    profile_id: str,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = _require_user(authorization)
+    if not db.get_profile_for_user(user["id"], profile_id):
+        raise HTTPException(status_code=404, detail="Profile not found.")
+    try:
+        deleted_report_ids = db.delete_profile(user["id"], profile_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    for rid in deleted_report_ids:
+        remove_report_index(rid)
+    return {
+        "deleted": True,
+        "profile_id": profile_id,
+        "deleted_reports": len(deleted_report_ids),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -831,8 +949,8 @@ Rules:
 
 @app.post("/translate")
 def translate_report(request: TranslateRequest):
-    target_lang = (request.target_language or "te").strip().lower()
-    if target_lang != "te":
+    target_lang = _normalize_lang(request.target_language)
+    if target_lang == "en":
         return {
             "target_language": "en",
             "report_type": request.report_type,
@@ -851,6 +969,11 @@ def translate_report(request: TranslateRequest):
             "trend_note": request.trend_note,
             "extraction_note": request.extraction_note,
         }
+
+    lang_desc = SUPPORTED_LANGUAGES[target_lang]
+    system_prompt = TRANSLATE_SYSTEM_PROMPT if target_lang == "te" else (
+        TRANSLATE_SYSTEM_PROMPT.replace("Telugu script (తెలుగు)", lang_desc).replace("Telugu", lang_desc)
+    )
 
     payload_to_translate = {
         "report_type": redact_pii(str(request.report_type or "General Lab Report")),
@@ -880,7 +1003,7 @@ def translate_report(request: TranslateRequest):
         completion = client.chat.completions.create(
             model=model,
             messages=[
-                {"role": "system", "content": TRANSLATE_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {
                     "role": "user",
                     "content": json.dumps(payload_to_translate, ensure_ascii=False),
@@ -892,7 +1015,7 @@ def translate_report(request: TranslateRequest):
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"Failed to translate report into Telugu ({type(exc).__name__}).",
+            detail=f"Failed to translate report into {lang_desc} ({type(exc).__name__}).",
         ) from exc
 
     raw_content = completion.choices[0].message.content or ""
@@ -905,18 +1028,18 @@ def translate_report(request: TranslateRequest):
         ) from exc
 
     _log_langfuse_generation(
-        name="medexplain-translate-te",
+        name=f"medexplain-translate-{target_lang}",
         model=model,
         input_payload={
             "summary_count": len(payload_to_translate["summary"]),
             "param_count": len(payload_to_translate["parameters"]),
         },
-        output_payload={"target_language": "te"},
+        output_payload={"target_language": target_lang},
         metadata={"pii_redacted": True},
     )
 
     return {
-        "target_language": "te",
+        "target_language": target_lang,
         "report_type": redact_pii(str(parsed.get("report_type") or request.report_type or "")),
         "summary": [
             redact_pii(str(b).strip())
@@ -953,15 +1076,15 @@ def translate_report(request: TranslateRequest):
 
 @app.post("/translate-messages")
 def translate_messages(request: TranslateMessagesRequest):
-    """Translate an array of chat replies between English and Telugu with PII redaction."""
-    target = "te" if (request.target_language or "").strip().lower() == "te" else "en"
+    """Translate an array of chat replies into the selected supported language with PII redaction."""
+    target = _normalize_lang(request.target_language)
     clean_msgs = [redact_pii(str(m)) for m in (request.messages or [])]
     if not clean_msgs:
         return {"target_language": target, "messages": []}
 
     lang_instruction = (
-        "natural, simple Telugu script (తెలుగు) using everyday words (keeping short medical acronyms like Hemoglobin, LDL, TSH recognizable)"
-        if target == "te"
+        f"natural, simple {SUPPORTED_LANGUAGES[target]} using everyday words (keeping short medical acronyms like Hemoglobin, LDL, TSH recognizable)"
+        if target != "en"
         else "clear, simple, calm patient-friendly English"
     )
 
@@ -1179,7 +1302,7 @@ def chat(
                 detail="You do not have permission to query this report.",
             )
 
-    language = "te" if (request.language or "").strip().lower() == "te" else "en"
+    language = _normalize_lang(request.language)
     redacted_question = redact_pii(question)
 
     try:
@@ -1256,7 +1379,7 @@ def chat(
         )
     )
 
-    system_prompt = CHAT_SYSTEM_PROMPT_TE if language == "te" else CHAT_SYSTEM_PROMPT_EN
+    system_prompt = _chat_system_prompt(language)
     messages: list[dict[str, str]] = [
         {"role": "system", "content": f"{system_prompt}\n\nContext:\n{context_text}"}
     ]
@@ -1356,7 +1479,7 @@ def speak(request: SpeakRequest):
     if not text:
         raise HTTPException(status_code=400, detail="Text is required for speech synthesis.")
 
-    lang = "te" if (request.language or "").strip().lower() == "te" else "en"
+    lang = _normalize_lang(request.language)
 
     try:
         audio_buffer = io.BytesIO()

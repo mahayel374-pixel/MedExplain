@@ -112,13 +112,13 @@ export default function TrendChart({
   )
 
   return (
-    <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-6">
+    <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h3 className="text-base font-semibold text-slate-900">
+          <h3 className="text-base font-semibold text-[#14263D]">
             Compare Past Reports (Trends)
           </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-[#5C6776] mt-0.5">
             Track numeric lab values across saved reports for this profile.
           </p>
         </div>
@@ -127,7 +127,7 @@ export default function TrendChart({
           aria-label="Select parameter to compare"
           value={selectedTest}
           onChange={(e) => setSelectedTest(e.target.value)}
-          className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+          className="rounded-xl border border-[#D9D2C5] bg-white px-3 py-2 text-sm font-medium text-[#14263D] focus:border-[#2F5D8A] focus:outline-none focus:ring-2 focus:ring-[#2F5D8A]/20"
         >
           {availableTests.map((t) => (
             <option key={t.name} value={t.name}>
@@ -189,10 +189,10 @@ export default function TrendChart({
               <Line
                 type="monotone"
                 dataKey="value"
-                stroke="#0D9488"
+                stroke="#2F5D8A"
                 strokeWidth={2.5}
-                dot={{ r: 5, fill: '#0D9488', strokeWidth: 2, stroke: '#FFFFFF' }}
-                activeDot={{ r: 7 }}
+                dot={{ r: 5, fill: '#2F5D8A', strokeWidth: 2, stroke: '#FFFFFF' }}
+                activeDot={{ r: 7, fill: '#2A8C82' }}
               />
             </LineChart>
           </ResponsiveContainer>

@@ -1,5 +1,6 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
+import { SUPPORTED_LANGUAGES } from '../utils/i18n.js'
 
 export default function Navbar() {
   const { user, language, setLanguage, logout } = useAuth()
@@ -13,23 +14,23 @@ export default function Navbar() {
 
   const isActive = (path) =>
     location.pathname === path
-      ? 'text-teal-700 font-semibold'
-      : 'text-slate-600 hover:text-slate-900 font-medium'
+      ? 'text-[#2F5D8A] font-semibold'
+      : 'text-[#4A5A6E] hover:text-[#14263D] font-medium'
 
   return (
-    <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+    <header className="no-print sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#E6E1D7]">
       <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-6">
+        <div className="flex items-center gap-7">
           <Link to="/" className="flex items-center gap-2.5 group">
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-teal-500 to-cyan-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">
+            <div className="h-9 w-9 rounded-xl bg-[#2F5D8A] text-white flex items-center justify-center font-bold text-lg shadow-xs">
               M
             </div>
             <div>
-              <span className="block text-lg font-bold tracking-tight text-slate-900 group-hover:text-teal-700 transition-colors">
+              <span className="block text-lg font-bold tracking-tight text-[#14263D] group-hover:text-[#2F5D8A] transition-colors">
                 MedExplain
               </span>
-              <span className="hidden sm:block text-[11px] leading-none text-slate-500">
-                Patient Report Education
+              <span className="hidden sm:block text-[11px] leading-none text-[#5C6776]">
+                Calm Report Understanding
               </span>
             </div>
           </Link>
@@ -38,59 +39,48 @@ export default function Navbar() {
             <Link to="/" className={isActive('/')}>
               Home
             </Link>
-            <Link to="/dashboard" className={isActive('/dashboard')}>
-              Dashboard
-            </Link>
+            {user && (
+              <>
+                <Link to="/dashboard" className={isActive('/dashboard')}>
+                  Dashboard
+                </Link>
+                <Link to="/reports" className={isActive('/reports')}>
+                  My Reports
+                </Link>
+                <Link to="/trends" className={isActive('/trends')}>
+                  Health Trends
+                </Link>
+              </>
+            )}
           </nav>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Language Toggle */}
-          <div
-            role="group"
-            aria-label="Language toggle"
-            className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 text-xs font-semibold"
+          <select
+            aria-label="Preferred language"
+            value={language}
+            onChange={(e) => setLanguage(e.target.value)}
+            className="rounded-xl border border-[#E6E1D7] bg-[#F8F6F2] px-2.5 py-1.5 text-xs font-semibold text-[#14263D] focus:border-[#2F5D8A] focus:outline-none cursor-pointer"
           >
-            <button
-              type="button"
-              onClick={() => setLanguage('en')}
-              className={`rounded-lg px-2.5 py-1.5 transition-colors cursor-pointer ${
-                language === 'en'
-                  ? 'bg-white text-teal-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              English
-            </button>
-            <button
-              type="button"
-              onClick={() => setLanguage('te')}
-              className={`rounded-lg px-2.5 py-1.5 transition-colors cursor-pointer ${
-                language === 'te'
-                  ? 'bg-white text-teal-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              తెలుగు
-            </button>
-          </div>
+            {SUPPORTED_LANGUAGES.map((lang) => (
+              <option key={lang.code} value={lang.code}>
+                {lang.native}
+              </option>
+            ))}
+          </select>
 
           {user ? (
             <>
               <Link
                 to="/dashboard"
-                className="md:hidden rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
+                className="rounded-xl bg-[#2F5D8A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#244B70] transition-colors"
               >
-                Dashboard
+                Open Dashboard
               </Link>
-              <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-teal-50 border border-teal-200 px-3 py-1 text-xs font-semibold text-teal-800">
-                <span className="h-1.5 w-1.5 rounded-full bg-teal-600" />
-                {user.name}
-              </span>
               <button
                 type="button"
                 onClick={handleLogout}
-                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 cursor-pointer"
+                className="rounded-xl border border-[#E6E1D7] px-3 py-1.5 text-xs font-medium text-[#4A5A6E] hover:text-[#14263D] hover:bg-[#F8F6F2] cursor-pointer"
               >
                 Log out
               </button>
@@ -98,20 +88,14 @@ export default function Navbar() {
           ) : (
             <>
               <Link
-                to="/dashboard"
-                className="md:hidden rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
-              >
-                Dashboard
-              </Link>
-              <Link
                 to="/login"
-                className="rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                className="rounded-xl border border-[#E6E1D7] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#14263D] hover:bg-[#F8F6F2] transition-colors"
               >
                 Sign In
               </Link>
               <Link
                 to="/register"
-                className="rounded-xl bg-teal-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 shadow-sm transition-colors"
+                className="rounded-xl bg-[#2F5D8A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#244B70] shadow-xs transition-colors"
               >
                 Get Started
               </Link>

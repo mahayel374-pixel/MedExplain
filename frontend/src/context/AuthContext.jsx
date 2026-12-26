@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { fetchWithRetry } from '../utils/fetchWithRetry.js'
 import { API_URL } from '../utils/formatters.js'
 
 const AuthContext = createContext(null)
@@ -24,13 +25,21 @@ export function AuthProvider({ children }) {
   const [historyLoading, setHistoryLoading] = useState(false)
   const [reportsError, setReportsError] = useState('')
 
-  // Session reports allow unauthenticated users (or image/scanned PDF fallbacks)
-  // to open /reports/:id immediately after upload.
   const [sessionReports, setSessionReports] = useState({})
   const [profileRevision, setProfileRevision] = useState(0)
 
-  const [language, setLanguage] = useState('en')
+  const [language, setLanguage] = useState(
+    () => localStorage.getItem('medexplain_lang') || 'en'
+  )
   const [trendNote, setTrendNote] = useState('')
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('medexplain_lang', language)
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [language])
 
   const clearProfileScopedState = useCallback(() => {
     setSessionReports({})
@@ -55,9 +64,11 @@ export function AuthProvider({ children }) {
     async (authToken) => {
       if (!authToken) return
       try {
-        const res = await fetch(`${API_URL}/profiles`, {
-          headers: { Authorization: `Bearer ${authToken}` },
-        })
+        const res = await fetchWithRetry(
+          `${API_URL}/profiles`,
+          { headers: { Authorization: `Bearer ${authToken}` } },
+          { retries: 1 }
+        )
         if (res.status === 401) {
           logout()
           return
@@ -78,8 +89,8 @@ export function AuthProvider({ children }) {
               : data.profiles[0]?.id || ''
           )
         }
-      } catch {
-        setProfileError('Unable to load family profiles right now.')
+      } catch (err) {
+        setProfileError(err.message || 'Unable to load family profiles right now.')
       }
     },
     [logout]
@@ -94,9 +105,11 @@ export function AuthProvider({ children }) {
     setReportsError('')
     try {
       const params = new URLSearchParams({ profile_id: profileId })
-      const res = await fetch(`${API_URL}/reports?${params}`, {
-        headers: { Authorization: `Bearer ${authToken}` },
-      })
+      const res = await fetchWithRetry(
+        `${API_URL}/reports?${params}`,
+        { headers: { Authorization: `Bearer ${authToken}` } },
+        { retries: 1 }
+      )
       const data = await res.json().catch(() => null)
       if (!res.ok) {
         setReportsError(
@@ -107,8 +120,8 @@ export function AuthProvider({ children }) {
       if (Array.isArray(data?.reports)) {
         setSavedReports(data.reports)
       }
-    } catch {
-      setReportsError('Unable to load saved reports right now.')
+    } catch (err) {
+      setReportsError(err.message || 'Unable to load saved reports right now.')
     } finally {
       setHistoryLoading(false)
     }
@@ -133,6 +146,9 @@ export function AuthProvider({ children }) {
       clearProfileScopedState()
       setToken(payload.token)
       setUser(payload.user)
+      if (payload.user?.preferred_language) {
+        setLanguage(payload.user.preferred_language)
+      }
       localStorage.setItem('medexplain_token', payload.token)
       localStorage.setItem('medexplain_user', JSON.stringify(payload.user))
       const nextProfiles = payload.profiles || []
@@ -140,6 +156,31 @@ export function AuthProvider({ children }) {
       setActiveProfileId(nextProfiles[0]?.id || '')
     },
     [clearProfileScopedState]
+  )
+
+  const updateAccount = useCallback(
+    async (updates) => {
+      if (!token) throw new Error('Please sign in to save settings.')
+      const res = await fetchWithRetry(`${API_URL}/auth/me`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(updates),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        throw new Error(data?.detail || `Failed to update settings (${res.status}).`)
+      }
+      setUser(data.user)
+      localStorage.setItem('medexplain_user', JSON.stringify(data.user))
+      if (data.user?.preferred_language) {
+        setLanguage(data.user.preferred_language)
+      }
+      return data.user
+    },
+    [token]
   )
 
   const switchProfile = useCallback(
@@ -156,7 +197,7 @@ export function AuthProvider({ children }) {
       const clean = (name || '').trim()
       if (!clean || !token) return null
       setProfileError('')
-      const res = await fetch(`${API_URL}/profiles`, {
+      const res = await fetchWithRetry(`${API_URL}/profiles`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -179,11 +220,36 @@ export function AuthProvider({ children }) {
     [token, clearProfileScopedState]
   )
 
+  const deleteProfile = useCallback(
+    async (profileId) => {
+      if (!token || !profileId) return false
+      setProfileError('')
+      const res = await fetchWithRetry(`${API_URL}/profiles/${profileId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        const msg = data?.detail || 'Could not delete profile.'
+        setProfileError(msg)
+        throw new Error(msg)
+      }
+      const remaining = profiles.filter((p) => p.id !== profileId)
+      setProfiles(remaining)
+      if (activeProfileId === profileId) {
+        clearProfileScopedState()
+        setActiveProfileId(remaining[0]?.id || '')
+      }
+      return true
+    },
+    [token, profiles, activeProfileId, clearProfileScopedState]
+  )
+
   const deleteReport = useCallback(
     async (reportId) => {
       if (!token || !reportId) return false
       setReportsError('')
-      const res = await fetch(`${API_URL}/reports/${reportId}`, {
+      const res = await fetchWithRetry(`${API_URL}/reports/${reportId}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       })
@@ -280,9 +346,11 @@ export function AuthProvider({ children }) {
         trendNote,
         setTrendNote,
         completeAuth,
+        updateAccount,
         logout,
         switchProfile,
         createProfile,
+        deleteProfile,
         deleteReport,
         registerSessionReport,
         loadGuestDemoReports,
