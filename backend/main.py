@@ -1,3 +1,4 @@
+import base64
 from collections import deque
 from datetime import datetime
 import io
@@ -5,6 +6,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 import uuid
@@ -271,9 +273,38 @@ async def prometheus_metrics_middleware(request: Request, call_next):
         ).observe(elapsed)
 
 
+def _verify_metrics_auth(authorization: Optional[str]) -> None:
+    expected_user = os.getenv("METRICS_USER", "")
+    expected_pass = os.getenv("METRICS_PASSWORD", "")
+    if not expected_user and not expected_pass:
+        return
+
+    unauthorized = HTTPException(
+        status_code=401,
+        detail="Invalid or missing metrics credentials.",
+        headers={"WWW-Authenticate": 'Basic realm="metrics"'},
+    )
+
+    if not authorization or not authorization.lower().startswith("basic "):
+        raise unauthorized
+
+    try:
+        encoded = authorization.split(" ", 1)[1].strip()
+        decoded = base64.b64decode(encoded).decode("utf-8")
+        username, password = decoded.split(":", 1)
+    except Exception as exc:
+        raise unauthorized from exc
+
+    user_ok = secrets.compare_digest(username.encode("utf-8"), expected_user.encode("utf-8"))
+    pass_ok = secrets.compare_digest(password.encode("utf-8"), expected_pass.encode("utf-8"))
+    if not (user_ok and pass_ok):
+        raise unauthorized
+
+
 @app.get("/metrics", include_in_schema=False)
-def metrics():
+def metrics(authorization: Optional[str] = Header(default=None)):
     """Expose Prometheus metrics (CPU, RAM, HTTP, RAG, LLM tokens) for Grafana."""
+    _verify_metrics_auth(authorization)
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 

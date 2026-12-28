@@ -75,3 +75,30 @@ def test_chat_updates_question_rag_and_llm_token_metrics(monkeypatch):
     assert 'medexplain_llm_tokens_total{type="prompt"}' in metrics_text
     assert 'medexplain_llm_tokens_total{type="completion"}' in metrics_text
     assert 'path="/chat"' in metrics_text
+
+
+def test_metrics_endpoint_enforces_basic_auth_when_configured(monkeypatch):
+    import base64
+
+    monkeypatch.setenv("METRICS_USER", "grafana")
+    monkeypatch.setenv("METRICS_PASSWORD", "super-secret-pass")
+
+    client = TestClient(main.app)
+
+    # 1. Missing credentials -> 401 with WWW-Authenticate: Basic header
+    unauth = client.get("/metrics")
+    assert unauth.status_code == 401
+    assert unauth.headers.get("www-authenticate", "").startswith("Basic")
+
+    # 2. Wrong credentials -> 401
+    bad_token = base64.b64encode(b"grafana:wrong").decode("ascii")
+    wrong = client.get("/metrics", headers={"Authorization": f"Basic {bad_token}"})
+    assert wrong.status_code == 401
+    assert wrong.headers.get("www-authenticate", "").startswith("Basic")
+
+    # 3. Valid credentials -> 200 with Prometheus metrics
+    good_token = base64.b64encode(b"grafana:super-secret-pass").decode("ascii")
+    ok = client.get("/metrics", headers={"Authorization": f"Basic {good_token}"})
+    assert ok.status_code == 200
+    assert "http_requests_total" in ok.text
+    assert "medexplain_llm_tokens_total" in ok.text
