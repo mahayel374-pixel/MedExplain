@@ -1,4 +1,12 @@
-export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+export function resolveApiUrl(env = {}) {
+  const configured = (env?.VITE_API_BASE_URL || env?.VITE_API_URL || '').trim()
+  const fallback = env?.PROD
+    ? 'https://medexplain-yny9.onrender.com'
+    : 'http://localhost:8000'
+  return (configured || fallback).replace(/\/+$/, '')
+}
+
+export const API_URL = resolveApiUrl(import.meta.env)
 export const ACCEPTED_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png']
 
 export function formatFileSize(bytes) {

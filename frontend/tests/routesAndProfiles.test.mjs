@@ -244,3 +244,28 @@ test('AppShell renders floating AI Assistant button hidden on /assistant and /re
   assert.match(shell, /bg-emerald-400/)
   assert.match(shell, /hover:scale-105/)
 })
+
+test('resolveApiUrl prioritizes VITE_API_BASE_URL, strips trailing slashes, and uses Render fallback in prod', async () => {
+  const { resolveApiUrl } = await import('../src/utils/formatters.js')
+  assert.equal(
+    resolveApiUrl({ VITE_API_BASE_URL: 'https://api.example.com///', PROD: true }),
+    'https://api.example.com'
+  )
+  assert.equal(
+    resolveApiUrl({ VITE_API_URL: 'https://legacy.example.com/', PROD: true }),
+    'https://legacy.example.com'
+  )
+  assert.equal(
+    resolveApiUrl({
+      VITE_API_BASE_URL: 'https://primary.example.com/',
+      VITE_API_URL: 'https://legacy.example.com/',
+      PROD: true,
+    }),
+    'https://primary.example.com'
+  )
+  assert.equal(
+    resolveApiUrl({ PROD: true }),
+    'https://medexplain-yny9.onrender.com'
+  )
+  assert.equal(resolveApiUrl({ PROD: false }), 'http://localhost:8000')
+})
