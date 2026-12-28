@@ -5,6 +5,7 @@ sentence-transformers
 faiss-cpu
 groq
 langfuse
+prometheus-client
 prometheus-fastapi-instrumentator
 pymongo
 pymupdf

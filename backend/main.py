@@ -13,10 +13,10 @@ from typing import Any, Optional
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from groq import Groq
 from gtts import gTTS
-from prometheus_fastapi_instrumentator import Instrumentator
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel, Field
 
 from analyzer import (
@@ -194,7 +194,87 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-Instrumentator().instrument(app).expose(app, endpoint="/metrics")
+# ---------------------------------------------------------------------------
+# Prometheus / Grafana Monitoring Metrics (all 7 faculty-requested parameters)
+# ---------------------------------------------------------------------------
+
+HTTP_REQUESTS_TOTAL = Counter(
+    "http_requests_total",
+    "Total HTTP requests handled by MedExplain API",
+    ["method", "path", "status"],
+)
+HTTP_REQUEST_DURATION_SECONDS = Histogram(
+    "http_request_duration_seconds",
+    "HTTP request processing duration in seconds",
+    ["method", "path"],
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0),
+)
+MEDEXPLAIN_QUESTIONS_TOTAL = Counter(
+    "medexplain_questions_total",
+    "Total student/patient questions submitted to /chat",
+)
+MEDEXPLAIN_RAG_RETRIEVAL_SECONDS = Histogram(
+    "medexplain_rag_retrieval_seconds",
+    "Time spent retrieving RAG context chunks in seconds",
+    buckets=(0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0),
+)
+MEDEXPLAIN_RAG_CHUNKS_RETRIEVED = Histogram(
+    "medexplain_rag_chunks_retrieved",
+    "Number of RAG context chunks retrieved per /chat query",
+    buckets=(0, 1, 2, 3, 5, 10),
+)
+MEDEXPLAIN_LLM_TOKENS_TOTAL = Counter(
+    "medexplain_llm_tokens_total",
+    "Total LLM tokens consumed from Groq API responses",
+    ["type"],
+)
+
+
+def _record_llm_usage(completion: Any) -> None:
+    """Safely record prompt and completion token counts returned by Groq."""
+    usage = getattr(completion, "usage", None)
+    if usage is None and isinstance(completion, dict):
+        usage = completion.get("usage")
+    if usage is None:
+        return
+    for field, label in (("prompt_tokens", "prompt"), ("completion_tokens", "completion")):
+        val = getattr(usage, field, None)
+        if val is None and isinstance(usage, dict):
+            val = usage.get(field)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+            MEDEXPLAIN_LLM_TOKENS_TOTAL.labels(type=label).inc(val)
+
+
+@app.middleware("http")
+async def prometheus_metrics_middleware(request: Request, call_next):
+    if request.url.path == "/metrics":
+        return await call_next(request)
+
+    start = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        elapsed = time.perf_counter() - start
+        route = request.scope.get("route")
+        path_template = getattr(route, "path", None) or request.url.path
+        HTTP_REQUESTS_TOTAL.labels(
+            method=request.method,
+            path=path_template,
+            status=str(status_code),
+        ).inc()
+        HTTP_REQUEST_DURATION_SECONDS.labels(
+            method=request.method,
+            path=path_template,
+        ).observe(elapsed)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    """Expose Prometheus metrics (CPU, RAM, HTTP, RAG, LLM tokens) for Grafana."""
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
@@ -484,6 +564,7 @@ def _analyze_with_groq(redacted_text: str) -> dict[str, Any]:
             detail=f"Failed to analyze report with Groq API ({type(exc).__name__}).",
         ) from exc
 
+    _record_llm_usage(completion)
     content = completion.choices[0].message.content or ""
     try:
         parsed = _parse_json_response(content)
@@ -1070,6 +1151,7 @@ def translate_report(request: TranslateRequest):
             detail=f"Failed to translate report into {lang_desc} ({type(exc).__name__}).",
         ) from exc
 
+    _record_llm_usage(completion)
     raw_content = completion.choices[0].message.content or ""
     try:
         parsed = _parse_json_response(raw_content)
@@ -1164,6 +1246,7 @@ def translate_messages(request: TranslateMessagesRequest):
             temperature=0.2,
             response_format={"type": "json_object"},
         )
+        _record_llm_usage(completion)
     except Exception as exc:
         raise HTTPException(
             status_code=502,
@@ -1362,7 +1445,9 @@ def chat(
 
     language = _normalize_lang(request.language)
     redacted_question = redact_pii(question)
+    MEDEXPLAIN_QUESTIONS_TOTAL.inc()
 
+    rag_start = time.perf_counter()
     try:
         contexts = retrieve_context(
             redacted_question, report_id=request.report_id, top_k=3
@@ -1375,6 +1460,8 @@ def chat(
         contexts = retrieve_glossary_fallback(
             redacted_question, report_id=request.report_id, top_k=3
         )
+    MEDEXPLAIN_RAG_RETRIEVAL_SECONDS.observe(time.perf_counter() - rag_start)
+    MEDEXPLAIN_RAG_CHUNKS_RETRIEVED.observe(len(contexts))
 
     sources: list[str] = []
     source_details: list[dict[str, str]] = []
@@ -1469,6 +1556,7 @@ def chat(
             detail=f"Failed to generate answer with Groq API ({type(exc).__name__}).",
         ) from exc
 
+    _record_llm_usage(completion)
     answer = redact_pii((completion.choices[0].message.content or "").strip())
     if not answer:
         answer = (
