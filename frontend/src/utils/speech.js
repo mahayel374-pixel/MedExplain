@@ -3,17 +3,11 @@ import { useCallback, useEffect, useState } from 'react'
 export const SPEECH_LOCALES = {
   en: 'en-IN',
   te: 'te-IN',
-  hi: 'hi-IN',
-  ta: 'ta-IN',
-  kn: 'kn-IN',
-  ml: 'ml-IN',
-  mr: 'mr-IN',
-  ur: 'ur-PK',
 }
 
 export function getSpeechLocale(language = 'en') {
   const code = String(language || 'en').trim().toLowerCase()
-  return SPEECH_LOCALES[code] || 'en-IN'
+  return code === 'te' ? SPEECH_LOCALES.te : SPEECH_LOCALES.en
 }
 
 /**

@@ -6,6 +6,7 @@ import DoctorPrepCard, {
 import { useAuth } from '../context/AuthContext.jsx'
 import { fetchWithRetry } from '../utils/fetchWithRetry.js'
 import { API_URL } from '../utils/formatters.js'
+import { getText } from '../utils/i18n.js'
 
 export default function DoctorPrepPage() {
   const {
@@ -17,6 +18,10 @@ export default function DoctorPrepPage() {
     trendNote,
     language,
   } = useAuth()
+
+  const t = getText(language)
+  const dp = t.doctorPrepPage
+  const profileName = activeProfile?.name || t.selfLabel
 
   const reports = useMemo(
     () => (user ? savedReports : Object.values(sessionReports || {})),
@@ -73,7 +78,7 @@ export default function DoctorPrepPage() {
           doctor_questions: mergedQuestions,
         }),
       })
-      if (!res.ok) throw new Error(`PDF export failed (${res.status}).`)
+      if (!res.ok) throw new Error(dp.pdfError)
       const blob = await res.blob()
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
@@ -84,7 +89,7 @@ export default function DoctorPrepPage() {
       link.remove()
       URL.revokeObjectURL(url)
     } catch (err) {
-      setError(err.message || 'Could not export Doctor Prep PDF.')
+      setError(err.message || dp.pdfError)
     } finally {
       setExporting(false)
     }
@@ -95,14 +100,13 @@ export default function DoctorPrepPage() {
       <div className="no-print flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-[#2A8C82]">
-            Appointment Readiness
+            {dp.eyebrow}
           </p>
           <h1 className="mt-1 text-2xl sm:text-3xl font-bold text-[#14263D]">
-            Doctor Visit Preparation
+            {dp.title}
           </h1>
           <p className="text-sm text-[#4A5A6E] mt-1">
-            Review key out-of-range markers and bring calm, structured questions
-            for <strong>{user ? activeProfile?.name || 'Self' : 'Guest'}</strong>.
+            {dp.subtitlePrefix} <strong>{profileName}</strong>.
           </p>
         </div>
 
@@ -114,7 +118,7 @@ export default function DoctorPrepPage() {
                 onClick={() => window.print()}
                 className="rounded-xl border border-[#D9D2C5] bg-white px-4 py-2 text-xs font-semibold text-[#14263D] hover:bg-[#F3EFE8] cursor-pointer"
               >
-                Print View
+                {dp.printView}
               </button>
               <button
                 type="button"
@@ -122,7 +126,7 @@ export default function DoctorPrepPage() {
                 disabled={exporting}
                 className="rounded-xl bg-[#2F5D8A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#244B70] disabled:opacity-60 cursor-pointer"
               >
-                {exporting ? 'Generating PDF...' : 'Download Prep PDF'}
+                {exporting ? dp.generatingPdf : dp.downloadPdf}
               </button>
             </>
           )}
@@ -138,23 +142,21 @@ export default function DoctorPrepPage() {
       {!selectedReport ? (
         <div className="rounded-2xl bg-white border border-dashed border-[#D9D2C5] p-12 text-center">
           <p className="text-base font-semibold text-[#14263D]">
-            No reports available for preparation yet.
+            {dp.emptyTitle}
           </p>
-          <p className="text-xs text-[#5C6776] mt-1">
-            Upload a report or load Demo Data from the Dashboard first.
-          </p>
+          <p className="text-xs text-[#5C6776] mt-1">{dp.emptyDesc}</p>
           <Link
             to="/dashboard"
             className="mt-5 inline-flex rounded-xl bg-[#2F5D8A] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#244B70]"
           >
-            Go to Dashboard
+            {t.trendsPage.goDashboard}
           </Link>
         </div>
       ) : (
         <>
           <section className="no-print rounded-2xl bg-white border border-[#E6E1D7] p-4 flex flex-wrap items-center gap-3">
             <label className="text-xs font-semibold text-[#5C6776]">
-              Report to prepare from:
+              {dp.selectLabel}
             </label>
             <select
               value={selectedId}
@@ -165,7 +167,7 @@ export default function DoctorPrepPage() {
                 const key = r._routeId || r.report_id
                 return (
                   <option key={key} value={key}>
-                    {r.report_date || 'No date'} — {r.report_type}
+                    {r.report_date || t.trendsPage.noDate} — {r.report_type}
                   </option>
                 )
               })}
@@ -181,12 +183,9 @@ export default function DoctorPrepPage() {
           <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6 space-y-4">
             <div>
               <h2 className="text-base font-bold text-[#14263D]">
-                Your Own Questions &amp; Clarifications
+                {dp.customTitle}
               </h2>
-              <p className="text-xs text-[#5C6776]">
-                Add symptoms, medication timing questions, or notes to include
-                in your printable summary / PDF export.
-              </p>
+              <p className="text-xs text-[#5C6776]">{dp.customDesc}</p>
             </div>
 
             {customQuestions.length > 0 && (
@@ -204,7 +203,7 @@ export default function DoctorPrepPage() {
                       }
                       className="no-print text-xs text-rose-700 hover:underline cursor-pointer"
                     >
-                      Remove
+                      {t.remove}
                     </button>
                   </li>
                 ))}
@@ -219,14 +218,14 @@ export default function DoctorPrepPage() {
                 type="text"
                 value={customNote}
                 onChange={(e) => setCustomNote(e.target.value)}
-                placeholder="e.g., Should I take Iron before or after breakfast?"
+                placeholder={dp.customPlaceholder}
                 className="flex-1 min-w-[220px] rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-4 py-2.5 text-sm focus:border-[#2F5D8A] focus:bg-white focus:outline-none"
               />
               <button
                 type="submit"
                 className="rounded-xl bg-[#2A8C82] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#22746C] cursor-pointer"
               >
-                + Add Question
+                {dp.addQuestionBtn}
               </button>
             </form>
           </section>

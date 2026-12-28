@@ -8,6 +8,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import { useAuth } from '../context/AuthContext.jsx'
+import { getText } from '../utils/i18n.js'
 
 export default function TrendChart({
   apiUrl,
@@ -16,6 +18,9 @@ export default function TrendChart({
   reports,
   onTrendNoteChange,
 }) {
+  const { language } = useAuth()
+  const t = getText(language)
+  const tc = t.trendChart
   const availableTests = useMemo(() => {
     const counts = new Map()
     for (const report of reports || []) {
@@ -89,7 +94,7 @@ export default function TrendChart({
         }
       } catch (err) {
         if (!cancelled) {
-          setError(err.message || 'Could not load trend data.')
+          setError(err.message || tc.loadError)
           onTrendNoteChange?.('')
         }
       } finally {
@@ -116,15 +121,15 @@ export default function TrendChart({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold text-[#14263D]">
-            Compare Past Reports (Trends)
+            {tc.title}
           </h3>
           <p className="text-xs text-[#5C6776] mt-0.5">
-            Track numeric lab values across saved reports for this profile.
+            {tc.subtitle}
           </p>
         </div>
 
         <select
-          aria-label="Select parameter to compare"
+          aria-label={tc.selectParam}
           value={selectedTest}
           onChange={(e) => setSelectedTest(e.target.value)}
           className="rounded-xl border border-[#D9D2C5] bg-white px-3 py-2 text-sm font-medium text-[#14263D] focus:border-[#2F5D8A] focus:outline-none focus:ring-2 focus:ring-[#2F5D8A]/20"
@@ -139,7 +144,7 @@ export default function TrendChart({
 
       {trendData?.comparison_note && (
         <div className="mt-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs font-medium text-amber-900">
-          Note: {trendData.comparison_note}
+          {tc.notePrefix}: {trendData.comparison_note}
         </div>
       )}
 
@@ -152,11 +157,11 @@ export default function TrendChart({
       <div className="mt-5 h-64 w-full">
         {loading ? (
           <div className="h-full flex items-center justify-center text-sm text-slate-500">
-            Loading trend chart...
+            {tc.loading}
           </div>
         ) : numericPoints.length === 0 ? (
           <div className="h-full flex items-center justify-center text-sm text-slate-500">
-            No numeric values available for {selectedTest}.
+            {tc.noNumeric(selectedTest)}
           </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
@@ -201,8 +206,7 @@ export default function TrendChart({
 
       {numericPoints.length === 1 && (
         <p className="mt-2 text-xs text-slate-500">
-          Upload another report containing {selectedTest} to see a multi-point
-          trend line.
+          {tc.singlePoint(selectedTest)}
         </p>
       )}
     </section>

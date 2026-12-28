@@ -3,19 +3,21 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
 import { fetchWithRetry } from '../utils/fetchWithRetry.js'
 import { API_URL } from '../utils/formatters.js'
-import { SUPPORTED_LANGUAGES } from '../utils/i18n.js'
+import { getText, SUPPORTED_LANGUAGES } from '../utils/i18n.js'
 
 export default function AuthPage({ mode = 'login' }) {
   const isRegister = mode === 'register'
   const navigate = useNavigate()
   const location = useLocation()
-  const { completeAuth } = useAuth()
+  const { completeAuth, language } = useAuth()
+  const t = getText(language)
+  const a = t.auth
   const redirectTarget = location.state?.from || '/dashboard'
 
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [preferredLanguage, setPreferredLanguage] = useState('en')
+  const [preferredLanguage, setPreferredLanguage] = useState(language)
   const [loading, setLoading] = useState(false)
   const [statusMsg, setStatusMsg] = useState('')
   const [error, setError] = useState('')
@@ -54,7 +56,7 @@ export default function AuthPage({ mode = 'login' }) {
       completeAuth(payload)
       navigate(redirectTarget, { replace: true })
     } catch (err) {
-      setError(err.message || 'Authentication failed.')
+      setError(err.message || a.authFailed)
     } finally {
       setLoading(false)
       setStatusMsg('')
@@ -64,47 +66,41 @@ export default function AuthPage({ mode = 'login' }) {
   return (
     <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-12 flex items-center">
       <div className="w-full grid gap-8 md:grid-cols-12 items-stretch">
-        {/* Left Info Panel */}
         <div className="md:col-span-5 rounded-2xl bg-[#14263D] text-white p-8 flex flex-col justify-between shadow-sm">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-[#7CC7BE]">
-              MedExplain Account
+              {a.eyebrow}
             </p>
             <h1 className="mt-2 text-2xl sm:text-3xl font-bold leading-tight">
-              Private, organized health records for your family.
+              {a.leftTitle}
             </h1>
             <p className="mt-3 text-sm text-slate-300 leading-relaxed">
-              Manage separate sub-profiles (Self, Amma, Nanna), compare lab
-              reports side-by-side, and prepare calm questions for every clinic
-              visit.
+              {a.leftDesc}
             </p>
           </div>
 
           <ul className="mt-8 space-y-2.5 text-sm text-slate-200">
             <li className="flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full bg-[#7CC7BE]" />
-              Email-only account (no phone number stored)
+              {a.leftBullet1}
             </li>
             <li className="flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full bg-[#7CC7BE]" />
-              PII masked before AI processing &amp; tracing
+              {a.leftBullet2}
             </li>
             <li className="flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full bg-[#7CC7BE]" />
-              8 preferred languages supported
+              {a.leftBullet3}
             </li>
           </ul>
         </div>
 
-        {/* Right Form */}
         <div className="md:col-span-7 rounded-2xl bg-white border border-[#E6E1D7] shadow-sm p-8">
           <h2 className="text-2xl font-bold text-[#14263D]">
-            {isRegister ? 'Create your account' : 'Welcome back'}
+            {isRegister ? a.registerHeading : a.loginHeading}
           </h2>
           <p className="text-sm text-[#5C6776] mt-1">
-            {isRegister
-              ? 'A default "Self" profile is created automatically.'
-              : 'Sign in to access your saved documents and family profiles.'}
+            {isRegister ? a.registerSub : a.loginSub}
           </p>
 
           <div className="grid grid-cols-2 rounded-xl bg-[#F8F6F2] border border-[#E6E1D7] p-1 text-xs font-semibold my-6">
@@ -116,7 +112,7 @@ export default function AuthPage({ mode = 'login' }) {
                   : 'text-[#5C6776] hover:text-[#14263D]'
               }`}
             >
-              Sign In
+              {t.signIn}
             </Link>
             <Link
               to="/register"
@@ -126,7 +122,7 @@ export default function AuthPage({ mode = 'login' }) {
                   : 'text-[#5C6776] hover:text-[#14263D]'
               }`}
             >
-              Register
+              {t.register}
             </Link>
           </div>
 
@@ -137,7 +133,7 @@ export default function AuthPage({ mode = 'login' }) {
                   htmlFor="auth-name"
                   className="block text-xs font-semibold text-[#14263D] mb-1"
                 >
-                  Full Name
+                  {a.fullName}
                 </label>
                 <input
                   id="auth-name"
@@ -145,7 +141,7 @@ export default function AuthPage({ mode = 'login' }) {
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g., Priya Sharma"
+                  placeholder={a.namePlaceholder}
                   className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2.5 text-sm text-[#14263D] focus:border-[#2F5D8A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2F5D8A]/15"
                 />
               </div>
@@ -156,7 +152,7 @@ export default function AuthPage({ mode = 'login' }) {
                 htmlFor="auth-email"
                 className="block text-xs font-semibold text-[#14263D] mb-1"
               >
-                Email Address
+                {a.email}
               </label>
               <input
                 id="auth-email"
@@ -164,7 +160,7 @@ export default function AuthPage({ mode = 'login' }) {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
+                placeholder={a.emailPlaceholder}
                 className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2.5 text-sm text-[#14263D] focus:border-[#2F5D8A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2F5D8A]/15"
               />
             </div>
@@ -174,7 +170,7 @@ export default function AuthPage({ mode = 'login' }) {
                 htmlFor="auth-password"
                 className="block text-xs font-semibold text-[#14263D] mb-1"
               >
-                Password
+                {a.password}
               </label>
               <input
                 id="auth-password"
@@ -183,7 +179,7 @@ export default function AuthPage({ mode = 'login' }) {
                 minLength={6}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 6 characters"
+                placeholder={a.passwordPlaceholder}
                 className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2.5 text-sm text-[#14263D] focus:border-[#2F5D8A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2F5D8A]/15"
               />
             </div>
@@ -194,7 +190,7 @@ export default function AuthPage({ mode = 'login' }) {
                   htmlFor="auth-lang"
                   className="block text-xs font-semibold text-[#14263D] mb-1"
                 >
-                  Preferred Language
+                  {t.preferredLanguage}
                 </label>
                 <select
                   id="auth-lang"
@@ -204,14 +200,11 @@ export default function AuthPage({ mode = 'login' }) {
                 >
                   {SUPPORTED_LANGUAGES.map((lang) => (
                     <option key={lang.code} value={lang.code}>
-                      {lang.native} — {lang.label}
+                      {lang.native} ({lang.label})
                     </option>
                   ))}
                 </select>
-                <p className="mt-1 text-[11px] text-[#5C6776]">
-                  Used as your default for report explanations, chat replies, and
-                  audio playback (Groq-translated).
-                </p>
+                <p className="mt-1 text-[11px] text-[#5C6776]">{a.langHint}</p>
               </div>
             )}
 
@@ -230,10 +223,10 @@ export default function AuthPage({ mode = 'login' }) {
               className="w-full rounded-xl bg-[#2F5D8A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#244B70] disabled:opacity-60 transition-colors cursor-pointer"
             >
               {loading
-                ? statusMsg || 'Please wait...'
+                ? statusMsg || a.pleaseWait
                 : isRegister
-                  ? 'Create Account'
-                  : 'Sign In'}
+                  ? a.createAccount
+                  : t.signIn}
             </button>
           </form>
         </div>

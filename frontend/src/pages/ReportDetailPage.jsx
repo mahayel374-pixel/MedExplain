@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import DoctorPrepCard, {
   buildDoctorQuestions,
 } from '../components/DoctorPrepCard.jsx'
@@ -68,6 +68,7 @@ function publisherBadgeClass(publisher = '') {
 
 export default function ReportDetailPage() {
   const { id } = useParams()
+  const navigate = useNavigate()
   const {
     token,
     language,
@@ -75,6 +76,8 @@ export default function ReportDetailPage() {
     profileRevision,
     getReportById,
     updateReportInState,
+    deleteReport,
+    refreshReports,
     historyLoading,
   } = useAuth()
 
@@ -83,6 +86,8 @@ export default function ReportDetailPage() {
   const langMeta = getLanguageMeta(language)
 
   const [selectedParam, setSelectedParam] = useState(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deletingReport, setDeletingReport] = useState(false)
 
   // Per-language translation cache for the current report (React state + localStorage)
   const [translatedByLang, setTranslatedByLang] = useState({})
@@ -325,20 +330,20 @@ export default function ReportDetailPage() {
   if (!report) {
     return (
       <main className="flex-1 mx-auto w-full max-w-4xl px-4 sm:px-6 py-16 text-center">
-        <div className="rounded-2xl bg-white border border-slate-200 shadow-sm p-10">
-          <h1 className="text-xl font-bold text-slate-900">
-            {historyLoading ? 'Loading report...' : 'Report not found'}
+        <div className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-10">
+          <h1 className="text-xl font-bold text-[#14263D]">
+            {historyLoading ? t.reportNotFoundLoading : t.reportNotFoundTitle}
           </h1>
-          <p className="mt-2 text-sm text-slate-600">
+          <p className="mt-2 text-sm text-[#5C6776]">
             {historyLoading
-              ? 'Fetching saved report details.'
-              : 'This report may have been cleared, deleted, or belongs to a different family profile.'}
+              ? t.reportNotFoundLoadingDesc
+              : t.reportNotFoundDesc}
           </p>
           <Link
             to="/dashboard"
-            className="mt-6 inline-flex items-center rounded-xl bg-teal-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-teal-700"
+            className="mt-6 inline-flex items-center rounded-xl bg-[#2F5D8A] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#244B70]"
           >
-            Back to Dashboard
+            {t.backToDashboard}
           </Link>
         </div>
       </main>
@@ -511,6 +516,25 @@ export default function ReportDetailPage() {
     }
   }
 
+  const handleDeleteCurrentReport = async () => {
+    if (!report?.report_id) return
+    setDeletingReport(true)
+    setExportError('')
+    try {
+      const ok = await deleteReport(report.report_id)
+      if (!ok) {
+        setExportError(t.reportsPage.deleteFailed)
+        return
+      }
+      await refreshReports()
+      stopSpeech()
+      navigate('/reports', { replace: true })
+    } finally {
+      setDeletingReport(false)
+      setConfirmDelete(false)
+    }
+  }
+
   const handleReadAloud = async () => {
     if (language !== 'en' && (!activeTranslation?.summary?.length || translating)) {
       setSpeakError(translateError || t.translateWaitHint)
@@ -647,6 +671,7 @@ export default function ReportDetailPage() {
         try {
           const formData = new FormData()
           formData.append('file', blob, 'question.webm')
+          formData.append('language', language)
           const response = await fetchWithRetry(
             `${API_URL}/transcribe`,
             {
@@ -713,7 +738,7 @@ export default function ReportDetailPage() {
             }}
             className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-1 font-semibold text-amber-900 hover:bg-amber-200 cursor-pointer"
           >
-            Retry Translation
+            {t.retryTranslation}
           </button>
         </div>
       )}
@@ -751,15 +776,49 @@ export default function ReportDetailPage() {
           </p>
         </div>
 
-        <div className="flex flex-col sm:items-end gap-1.5">
-          <button
-            type="button"
-            onClick={handleExportPdf}
-            disabled={exportingPdf}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#14263D] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-[#1E3554] disabled:opacity-60 transition-colors cursor-pointer"
-          >
-            {exportingPdf ? t.generatingPdf : t.downloadPdf}
-          </button>
+        <div className="flex flex-col sm:items-end gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              disabled={exportingPdf}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#14263D] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-[#1E3554] disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              {exportingPdf ? t.generatingPdf : t.downloadPdf}
+            </button>
+            {token && report.saved && report.report_id && (
+              confirmDelete ? (
+                <div className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 border border-rose-200 px-3 py-1.5">
+                  <span className="text-xs font-medium text-rose-800">
+                    {t.deleteReportConfirm}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={deletingReport}
+                    onClick={handleDeleteCurrentReport}
+                    className="rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-60 cursor-pointer"
+                  >
+                    {deletingReport ? t.deleting : t.confirm}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="rounded-lg px-2 py-1 text-xs font-medium text-[#4A5A6E] hover:bg-white cursor-pointer"
+                  >
+                    {t.cancel}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="inline-flex items-center rounded-xl border border-rose-200 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
+                >
+                  {t.deleteReportBtn}
+                </button>
+              )
+            )}
+          </div>
           {exportError && (
             <p className="text-xs text-rose-700">{exportError}</p>
           )}
@@ -896,7 +955,7 @@ export default function ReportDetailPage() {
                   onChange={(e) =>
                     handleDraftChange(idx, 'test_name', e.target.value)
                   }
-                  placeholder="Test name (e.g. Hemoglobin)"
+                  placeholder={t.paramNamePlaceholder}
                   className="sm:col-span-4 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 />
                 <input
@@ -905,7 +964,7 @@ export default function ReportDetailPage() {
                   onChange={(e) =>
                     handleDraftChange(idx, 'value', e.target.value)
                   }
-                  placeholder="Value"
+                  placeholder={t.paramValuePlaceholder}
                   className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 />
                 <input
@@ -914,7 +973,7 @@ export default function ReportDetailPage() {
                   onChange={(e) =>
                     handleDraftChange(idx, 'unit', e.target.value)
                   }
-                  placeholder="Unit"
+                  placeholder={t.paramUnitPlaceholder}
                   className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 />
                 <input
@@ -923,13 +982,13 @@ export default function ReportDetailPage() {
                   onChange={(e) =>
                     handleDraftChange(idx, 'ref_range', e.target.value)
                   }
-                  placeholder="Lab range (13.0 - 17.0)"
+                  placeholder={t.paramRangePlaceholder}
                   className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 />
                 <button
                   type="button"
                   onClick={() => handleRemoveDraftRow(idx)}
-                  aria-label="Remove parameter row"
+                  aria-label={t.removeParamRow}
                   className="sm:col-span-1 rounded-lg border border-rose-200 bg-white px-2 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
                 >
                   ✕
@@ -1181,12 +1240,8 @@ export default function ReportDetailPage() {
               type="button"
               onClick={handleToggleRecording}
               disabled={isTranscribing || chatLoading}
-              title={
-                isRecording
-                  ? 'Stop recording'
-                  : 'Ask with voice (English / Telugu / Hindi)'
-              }
-              aria-label={isRecording ? 'Stop recording' : 'Start voice recording'}
+              title={isRecording ? t.stopRecording : t.voiceHint}
+              aria-label={isRecording ? t.stopRecording : t.startRecording}
               className={`shrink-0 inline-flex h-10 w-10 items-center justify-center rounded-xl border text-base transition-colors cursor-pointer disabled:opacity-60 ${
                 isRecording
                   ? 'border-rose-300 bg-rose-50 text-rose-700 animate-pulse'

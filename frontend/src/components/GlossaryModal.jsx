@@ -61,7 +61,7 @@ export default function GlossaryModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close glossary card"
+            aria-label={t.closeGlossary}
             className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
           >
             <svg

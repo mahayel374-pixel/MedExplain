@@ -35,7 +35,8 @@ def test_register_with_preferred_language_and_update_me_strips_phone():
     )
     assert reg.status_code == 200
     data = reg.json()
-    assert data["user"]["preferred_language"] == "hi"
+    # Unsupported languages (like 'hi') normalize strictly to 'en'
+    assert data["user"]["preferred_language"] == "en"
     assert "phone" not in data["user"]
 
     headers = {"Authorization": f"Bearer {data['token']}"}
@@ -99,9 +100,46 @@ def test_delete_profile_cascades_and_blocks_last_profile():
     assert [p["id"] for p in client.get("/profiles", headers=headers).json()["profiles"]] == [self_id]
 
 
-def test_supported_languages_include_all_eight():
-    expected = {"en", "te", "hi", "ta", "kn", "ml", "mr", "ur"}
-    assert expected.issubset(set(main.SUPPORTED_LANGUAGES.keys()))
-    for code in expected:
-        assert main._normalize_lang(code) == code
-        assert main._chat_system_prompt(code)
+def test_supported_languages_only_english_and_telugu():
+    assert set(main.SUPPORTED_LANGUAGES.keys()) == {"en", "te"}
+    assert main._normalize_lang("en") == "en"
+    assert main._normalize_lang("te") == "te"
+    for removed in ("hi", "ta", "kn", "ml", "mr", "ur"):
+        assert removed not in main.SUPPORTED_LANGUAGES
+        assert main._normalize_lang(removed) == "en"
+
+
+def test_transcribe_forwards_strict_language_to_whisper(monkeypatch):
+    from unittest.mock import MagicMock
+
+    captured = []
+
+    def fake_create(**kwargs):
+        captured.append(kwargs)
+        mock_tx = MagicMock()
+        mock_tx.text = "హీమోగ్లోబిన్ ఎంత ఉంది?" if kwargs.get("language") == "te" else "What is hemoglobin?"
+        return mock_tx
+
+    mock_groq = MagicMock()
+    mock_groq.audio.transcriptions.create.side_effect = fake_create
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(main, "Groq", lambda api_key: mock_groq)
+
+    client = TestClient(main.app)
+    resp_te = client.post(
+        "/transcribe",
+        files={"file": ("voice.webm", b"audio-bytes", "audio/webm")},
+        data={"language": "te"},
+    )
+    assert resp_te.status_code == 200
+    assert resp_te.json()["language"] == "te"
+    assert captured[-1]["language"] == "te"
+
+    resp_fallback = client.post(
+        "/transcribe",
+        files={"file": ("voice.webm", b"audio-bytes", "audio/webm")},
+        data={"language": "ta"},
+    )
+    assert resp_fallback.status_code == 200
+    assert resp_fallback.json()["language"] == "en"
+    assert captured[-1]["language"] == "en"

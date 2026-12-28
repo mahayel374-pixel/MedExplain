@@ -28,9 +28,12 @@ export function AuthProvider({ children }) {
   const [sessionReports, setSessionReports] = useState({})
   const [profileRevision, setProfileRevision] = useState(0)
 
-  const [language, setLanguage] = useState(
-    () => localStorage.getItem('medexplain_lang') || 'en'
+  const [language, setLanguageState] = useState(() =>
+    localStorage.getItem('medexplain_lang') === 'te' ? 'te' : 'en'
   )
+  const setLanguage = useCallback((nextLang) => {
+    setLanguageState(nextLang === 'te' ? 'te' : 'en')
+  }, [])
   const [trendNote, setTrendNote] = useState('')
 
   useEffect(() => {
@@ -155,7 +158,7 @@ export function AuthProvider({ children }) {
       setProfiles(nextProfiles)
       setActiveProfileId(nextProfiles[0]?.id || '')
     },
-    [clearProfileScopedState]
+    [clearProfileScopedState, setLanguage]
   )
 
   const updateAccount = useCallback(
@@ -180,7 +183,7 @@ export function AuthProvider({ children }) {
       }
       return data.user
     },
-    [token]
+    [token, setLanguage]
   )
 
   const switchProfile = useCallback(

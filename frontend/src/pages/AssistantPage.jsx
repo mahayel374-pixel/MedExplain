@@ -27,6 +27,7 @@ export default function AssistantPage() {
     language,
   } = useAuth()
   const t = getText(language)
+  const ap = t.assistantPage
   const langMeta = getLanguageMeta(language)
   const {
     speakingId,
@@ -109,19 +110,19 @@ export default function AssistantPage() {
         { timeoutMs: 45000, onRetry: (msg) => setRetryNote(msg) }
       )
       const data = await res.json().catch(() => null)
-      if (!res.ok) throw new Error(data?.detail || `Chat failed (${res.status}).`)
+      if (!res.ok) throw new Error(data?.detail || ap.reachError)
 
       setHistory([
         ...next,
         {
           role: 'assistant',
-          content: data.answer || 'No response returned.',
+          content: data.answer || '',
           sources: data.sources || [],
           source_details: data.source_details || [],
         },
       ])
     } catch (err) {
-      setError(err.message || 'Could not reach assistant.')
+      setError(err.message || ap.reachError)
     } finally {
       setLoading(false)
       setRetryNote('')
@@ -136,7 +137,7 @@ export default function AssistantPage() {
       return
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setError('Voice recording is not supported in this browser.')
+      setError(t.voiceNotSupported)
       return
     }
     try {
@@ -154,6 +155,7 @@ export default function AssistantPage() {
         try {
           const fd = new FormData()
           fd.append('file', blob, 'question.webm')
+          fd.append('language', language)
           const res = await fetchWithRetry(
             `${API_URL}/transcribe`,
             {
@@ -163,12 +165,12 @@ export default function AssistantPage() {
             { timeoutMs: 45000 }
           )
           const data = await res.json().catch(() => null)
-          if (!res.ok) throw new Error(data?.detail || 'Transcription failed.')
+          if (!res.ok) throw new Error(data?.detail || ap.transcribeError)
           if (data?.text) {
             setQuestion((prev) => (prev ? `${prev} ${data.text}` : data.text))
           }
         } catch (err) {
-          setError(err.message || 'Failed to transcribe voice.')
+          setError(err.message || ap.transcribeError)
         } finally {
           setIsTranscribing(false)
         }
@@ -177,7 +179,7 @@ export default function AssistantPage() {
       recorder.start()
       setIsRecording(true)
     } catch {
-      setError('Microphone permission denied or unavailable.')
+      setError(t.micDenied)
     }
   }
 
@@ -186,29 +188,30 @@ export default function AssistantPage() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-[#2A8C82]">
-            Grounded in MedlinePlus, NIH &amp; WHO
+            {ap.eyebrow}
           </p>
           <h1 className="mt-1 text-2xl sm:text-3xl font-bold text-[#14263D]">
-            AI Health Assistant
+            {ap.title}
           </h1>
           <p className="text-sm text-[#4A5A6E] mt-0.5">
-            Profile: <strong>{user ? activeProfile?.name || 'Self' : 'Guest'}</strong>{' '}
-            &middot; Language: <strong>{langMeta.native}</strong>
+            {ap.profileLabel}:{' '}
+            <strong>{activeProfile?.name || t.selfLabel}</strong> &middot;{' '}
+            {ap.languageLabel}: <strong>{langMeta.native}</strong>
           </p>
         </div>
 
         <select
-          aria-label="Report context"
+          aria-label={ap.reportContextLabel}
           value={selectedReportId}
           onChange={(e) => setSelectedReportId(e.target.value)}
           className="rounded-xl border border-[#D9D2C5] bg-white px-3.5 py-2 text-xs font-semibold text-[#14263D]"
         >
-          <option value="">General Medical Knowledge (No Report)</option>
+          <option value="">{ap.noReportOption}</option>
           {reports.map((r) => {
             const key = r._routeId || r.report_id
             return (
               <option key={key} value={key}>
-                {r.report_date || 'No date'} — {r.report_type}
+                {r.report_date || t.trendsPage.noDate} — {r.report_type}
               </option>
             )
           })}
@@ -219,10 +222,7 @@ export default function AssistantPage() {
         <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-[#FBF9F6]">
           {history.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center py-8 space-y-4">
-              <p className="text-sm text-[#5C6776] max-w-md">
-                Ask about any lab parameter, prescription shorthand, or selected
-                report. Casual phrasing and spelling typos are handled gently.
-              </p>
+              <p className="text-sm text-[#5C6776] max-w-md">{ap.emptyHint}</p>
               <div className="flex flex-wrap justify-center gap-2">
                 {t.starterPrompts.map((p) => (
                   <button
@@ -335,7 +335,8 @@ export default function AssistantPage() {
             type="button"
             onClick={toggleRecording}
             disabled={isTranscribing || loading}
-            aria-label={isRecording ? 'Stop recording' : 'Start voice recording'}
+            title={isRecording ? t.stopRecording : t.voiceHint}
+            aria-label={isRecording ? t.stopRecording : t.startRecording}
             className={`h-10 w-10 shrink-0 rounded-xl border flex items-center justify-center cursor-pointer disabled:opacity-60 ${
               isRecording
                 ? 'border-rose-300 bg-rose-50 text-rose-700 animate-pulse'

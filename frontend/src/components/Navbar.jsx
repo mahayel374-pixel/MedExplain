@@ -1,9 +1,10 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
-import { SUPPORTED_LANGUAGES } from '../utils/i18n.js'
+import { getText, SUPPORTED_LANGUAGES } from '../utils/i18n.js'
 
 export default function Navbar() {
   const { user, language, setLanguage, logout } = useAuth()
+  const t = getText(language)
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -27,28 +28,28 @@ export default function Navbar() {
             </div>
             <div>
               <span className="block text-lg font-bold tracking-tight text-[#14263D] group-hover:text-[#2F5D8A] transition-colors">
-                MedExplain
+                {t.brandName}
               </span>
               <span className="hidden sm:block text-[11px] leading-none text-[#5C6776]">
-                Calm Report Understanding
+                {t.brandTagline}
               </span>
             </div>
           </Link>
 
           <nav className="hidden md:flex items-center gap-5 text-sm">
             <Link to="/" className={isActive('/')}>
-              Home
+              {t.nav.home}
             </Link>
             {user && (
               <>
                 <Link to="/dashboard" className={isActive('/dashboard')}>
-                  Dashboard
+                  {t.nav.dashboard}
                 </Link>
                 <Link to="/reports" className={isActive('/reports')}>
-                  My Reports
+                  {t.nav.reports}
                 </Link>
                 <Link to="/trends" className={isActive('/trends')}>
-                  Health Trends
+                  {t.nav.trends}
                 </Link>
               </>
             )}
@@ -57,14 +58,14 @@ export default function Navbar() {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <select
-            aria-label="Preferred language"
+            aria-label={t.preferredLanguage}
             value={language}
             onChange={(e) => setLanguage(e.target.value)}
             className="rounded-xl border border-[#E6E1D7] bg-[#F8F6F2] px-2.5 py-1.5 text-xs font-semibold text-[#14263D] focus:border-[#2F5D8A] focus:outline-none cursor-pointer"
           >
             {SUPPORTED_LANGUAGES.map((lang) => (
               <option key={lang.code} value={lang.code}>
-                {lang.native}
+                {lang.native} ({lang.label})
               </option>
             ))}
           </select>
@@ -75,14 +76,14 @@ export default function Navbar() {
                 to="/dashboard"
                 className="rounded-xl bg-[#2F5D8A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#244B70] transition-colors"
               >
-                Open Dashboard
+                {t.openDashboard}
               </Link>
               <button
                 type="button"
                 onClick={handleLogout}
                 className="rounded-xl border border-[#E6E1D7] px-3 py-1.5 text-xs font-medium text-[#4A5A6E] hover:text-[#14263D] hover:bg-[#F8F6F2] cursor-pointer"
               >
-                Log out
+                {t.logout}
               </button>
             </>
           ) : (
@@ -91,13 +92,13 @@ export default function Navbar() {
                 to="/login"
                 className="rounded-xl border border-[#E6E1D7] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#14263D] hover:bg-[#F8F6F2] transition-colors"
               >
-                Sign In
+                {t.signIn}
               </Link>
               <Link
                 to="/register"
                 className="rounded-xl bg-[#2F5D8A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#244B70] shadow-xs transition-colors"
               >
-                Get Started
+                {t.getStarted}
               </Link>
             </>
           )}

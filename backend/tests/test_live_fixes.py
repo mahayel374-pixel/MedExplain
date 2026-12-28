@@ -115,9 +115,13 @@ def test_landing_page_has_no_chatgpt_mentions():
     landing = (REPO_ROOT / "frontend" / "src" / "pages" / "LandingPage.jsx").read_text(
         encoding="utf-8"
     )
+    i18n = (REPO_ROOT / "frontend" / "src" / "utils" / "i18n.js").read_text(
+        encoding="utf-8"
+    )
     assert "chatgpt" not in landing.lower()
-    assert "Why MedExplain?" in landing
-    assert "Generic AI Tools" in landing
+    assert "chatgpt" not in i18n.lower()
+    assert "Why MedExplain?" in i18n
+    assert "Generic AI Tools" in i18n
 
 
 def test_chat_prompts_are_natural_and_spelling_tolerant():

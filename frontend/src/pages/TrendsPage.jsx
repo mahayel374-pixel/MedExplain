@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import StatusPill from '../components/StatusPill.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { API_URL, formatDisplayValue, normalizeStatus } from '../utils/formatters.js'
+import { getText } from '../utils/i18n.js'
 
 const TrendChart = lazy(() => import('../components/TrendChart.jsx'))
 
@@ -13,7 +14,7 @@ function parseNum(raw) {
   return Number.isFinite(n) ? n : null
 }
 
-function classifyChange(beforeParam, afterParam) {
+function classifyChange(beforeParam, afterParam, tp) {
   const bStatus = normalizeStatus(beforeParam.status)
   const aStatus = normalizeStatus(afterParam.status)
   const bNum = parseNum(beforeParam.value)
@@ -29,49 +30,52 @@ function classifyChange(beforeParam, afterParam) {
 
   if (unitChanged || rangeChanged) {
     return {
-      label: 'Needs Clarification',
+      label: tp.changeLabels.needsClarification,
       tone: 'bg-amber-50 text-amber-800 border-amber-200',
       note: unitChanged && rangeChanged
-        ? 'Units and lab ranges changed'
+        ? tp.changeNotes.bothChanged
         : unitChanged
-          ? 'Units differ across reports'
-          : 'Lab range changed',
+          ? tp.changeNotes.unitChanged
+          : tp.changeNotes.rangeChanged,
     }
   }
 
   if (bStatus !== 'Normal' && aStatus === 'Normal') {
     return {
-      label: 'Moved Into Range',
+      label: tp.changeLabels.movedIntoRange,
       tone: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-      note: 'Improved into printed lab range',
+      note: tp.changeNotes.improved,
     }
   }
   if (bStatus === 'Normal' && aStatus !== 'Normal' && aStatus !== 'Needs Verification') {
     return {
-      label: 'Needs Doctor Review',
+      label: tp.changeLabels.needsDoctorReview,
       tone: 'bg-rose-50 text-rose-700 border-rose-200',
-      note: 'Moved outside printed lab range',
+      note: tp.changeNotes.movedOut,
     }
   }
   if (bNum !== null && aNum !== null) {
     const delta = aNum - bNum
     if (Math.abs(delta) < 0.01) {
       return {
-        label: 'Stable',
+        label: tp.changeLabels.stable,
         tone: 'bg-slate-100 text-slate-700 border-slate-200',
-        note: 'Unchanged',
+        note: tp.changeNotes.unchanged,
       }
     }
     return {
-      label: delta > 0 ? `Up (+${delta.toFixed(1)})` : `Down (${delta.toFixed(1)})`,
+      label:
+        delta > 0
+          ? tp.changeLabels.up(delta.toFixed(1))
+          : tp.changeLabels.down(delta.toFixed(1)),
       tone: 'bg-[#EBF2F8] text-[#2F5D8A] border-[#CFE0EE]',
-      note: aStatus === 'Normal' ? 'Still within range' : 'Discuss with your doctor',
+      note: aStatus === 'Normal' ? tp.changeNotes.stillInRange : tp.changeNotes.discussDoctor,
     }
   }
   return {
-    label: 'Needs Clarification',
+    label: tp.changeLabels.needsClarification,
     tone: 'bg-slate-100 text-slate-700 border-slate-200',
-    note: 'Non-numeric comparison',
+    note: tp.changeNotes.nonNumeric,
   }
 }
 
@@ -87,6 +91,10 @@ export default function TrendsPage() {
     language,
     setTrendNote,
   } = useAuth()
+
+  const t = getText(language)
+  const tp = t.trendsPage
+  const profileName = activeProfile?.name || t.selfLabel
 
   const reports = useMemo(() => {
     const list = user ? savedReports : Object.values(sessionReports || {})
@@ -138,52 +146,46 @@ export default function TrendsPage() {
         testName: bp.test_name,
         before: bp,
         after: ap,
-        change: classifyChange(bp, ap),
+        change: classifyChange(bp, ap, tp),
       })
     }
     return rows
-  }, [beforeReport, afterReport])
+  }, [beforeReport, afterReport, tp])
 
   return (
     <main className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-8 space-y-6">
       <div>
         <p className="text-xs font-semibold uppercase tracking-wider text-[#2A8C82]">
-          Longitudinal Insights
+          {tp.eyebrow}
         </p>
         <h1 className="mt-1 text-2xl sm:text-3xl font-bold text-[#14263D]">
-          Health Trends &amp; Before vs. After Comparison
+          {tp.title}
         </h1>
         <p className="text-sm text-[#4A5A6E] mt-1">
-          Compare matching parameters across reports for{' '}
-          <strong>{user ? activeProfile?.name || 'Self' : 'Guest Demo'}</strong>.
-          Unit or reference-range differences are automatically flagged.
+          {tp.subtitlePrefix} <strong>{profileName}</strong>. {tp.subtitleSuffix}
         </p>
       </div>
 
       {reports.length === 0 ? (
         <div className="rounded-2xl bg-white border border-dashed border-[#D9D2C5] p-12 text-center">
           <p className="text-base font-semibold text-[#14263D]">
-            No reports available to compare yet.
+            {tp.emptyTitle}
           </p>
-          <p className="text-xs text-[#5C6776] mt-1">
-            Upload reports or click <strong>Load Demo Data</strong> on the
-            Dashboard to see trends and before-vs-after comparisons.
-          </p>
+          <p className="text-xs text-[#5C6776] mt-1">{tp.emptyDesc}</p>
           <Link
             to="/dashboard"
             className="mt-5 inline-flex rounded-xl bg-[#2F5D8A] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#244B70]"
           >
-            Go to Dashboard
+            {tp.goDashboard}
           </Link>
         </div>
       ) : (
         <>
-          {/* Before vs After Selector & Side-by-Side Table */}
           <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs overflow-hidden">
             <div className="px-6 py-5 border-b border-[#EFEBE3] bg-[#FBF9F6] flex flex-wrap items-end gap-4">
               <div className="flex-1 min-w-[220px]">
                 <label className="block text-xs font-semibold text-[#5C6776] mb-1">
-                  Before Report (Earlier)
+                  {tp.beforeLabel}
                 </label>
                 <select
                   value={beforeId}
@@ -194,7 +196,7 @@ export default function TrendsPage() {
                     const key = r._routeId || r.report_id
                     return (
                       <option key={key} value={key}>
-                        {r.report_date || 'No Date'} — {r.report_type}
+                        {r.report_date || tp.noDate} — {r.report_type}
                       </option>
                     )
                   })}
@@ -203,7 +205,7 @@ export default function TrendsPage() {
 
               <div className="flex-1 min-w-[220px]">
                 <label className="block text-xs font-semibold text-[#5C6776] mb-1">
-                  After Report (Later)
+                  {tp.afterLabel}
                 </label>
                 <select
                   value={afterId}
@@ -214,7 +216,7 @@ export default function TrendsPage() {
                     const key = r._routeId || r.report_id
                     return (
                       <option key={key} value={key}>
-                        {r.report_date || 'No Date'} — {r.report_type}
+                        {r.report_date || tp.noDate} — {r.report_type}
                       </option>
                     )
                   })}
@@ -224,22 +226,21 @@ export default function TrendsPage() {
 
             {comparisonRows.length === 0 ? (
               <div className="p-8 text-sm text-[#5C6776] text-center">
-                No matching parameter names were found between the selected
-                reports.
+                {tp.noMatches}
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-sm">
                   <thead>
                     <tr className="bg-[#F8F6F2] border-b border-[#EFEBE3] text-xs font-semibold uppercase tracking-wider text-[#5C6776]">
-                      <th className="px-6 py-3">Parameter</th>
+                      <th className="px-6 py-3">{tp.colParameter}</th>
                       <th className="px-6 py-3">
-                        Before ({beforeReport?.report_date || 'Earlier'})
+                        {tp.colBefore(beforeReport?.report_date || tp.earlier)}
                       </th>
                       <th className="px-6 py-3">
-                        After ({afterReport?.report_date || 'Later'})
+                        {tp.colAfter(afterReport?.report_date || tp.later)}
                       </th>
-                      <th className="px-6 py-3">Change &amp; Note</th>
+                      <th className="px-6 py-3">{tp.colChange}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F0ECE4]">
@@ -254,7 +255,7 @@ export default function TrendsPage() {
                           </p>
                           <div className="mt-1 flex items-center gap-2">
                             <span className="text-[11px] text-[#738091]">
-                              {row.before.ref_range || 'No range'}
+                              {row.before.ref_range || tp.noRange}
                             </span>
                             <StatusPill
                               status={row.before.status}
@@ -268,7 +269,7 @@ export default function TrendsPage() {
                           </p>
                           <div className="mt-1 flex items-center gap-2">
                             <span className="text-[11px] text-[#738091]">
-                              {row.after.ref_range || 'No range'}
+                              {row.after.ref_range || tp.noRange}
                             </span>
                             <StatusPill
                               status={row.after.status}
@@ -294,12 +295,11 @@ export default function TrendsPage() {
             )}
           </section>
 
-          {/* Line Chart (when authenticated with MongoDB/memory history) */}
           {user && activeProfileId && savedReports.length > 0 && (
             <Suspense
               fallback={
                 <div className="rounded-2xl bg-white border border-[#E6E1D7] p-6 text-center text-sm text-[#5C6776]">
-                  Loading trend chart...
+                  {t.trendChart.loading}
                 </div>
               }
             >

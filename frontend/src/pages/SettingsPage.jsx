@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
-import { SUPPORTED_LANGUAGES } from '../utils/i18n.js'
+import { getText, SUPPORTED_LANGUAGES } from '../utils/i18n.js'
+
+const GENDER_KEYS = ['Female', 'Male', 'Other', 'Prefer not to say']
 
 function ToggleRow({ label, description, checked, onChange }) {
   return (
@@ -31,6 +33,8 @@ function ToggleRow({ label, description, checked, onChange }) {
 
 export default function SettingsPage() {
   const { user, language, updateAccount } = useAuth()
+  const t = getText(language)
+  const sp = t.settingsPage
 
   const [name, setName] = useState('')
   const [city, setCity] = useState('')
@@ -51,7 +55,7 @@ export default function SettingsPage() {
     setCountry(user.country || '')
     setGender(user.gender || '')
     setDob(user.dob || '')
-    setPreferredLanguage(user.preferred_language || language)
+    setPreferredLanguage(user.preferred_language === 'te' ? 'te' : language)
 
     const s = user.settings || {}
     if (typeof s.remember_login === 'boolean') {
@@ -76,9 +80,9 @@ export default function SettingsPage() {
           remember_login: rememberLogin,
         },
       })
-      setMessage('Account and privacy settings saved.')
+      setMessage(sp.savedSuccess)
     } catch (err) {
-      setError(err.message || 'Could not save settings.')
+      setError(err.message || sp.saveError)
     } finally {
       setSaving(false)
     }
@@ -88,22 +92,18 @@ export default function SettingsPage() {
     <main className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-8 space-y-6">
       <div>
         <p className="text-xs font-semibold uppercase tracking-wider text-[#2A8C82]">
-          Account &amp; Privacy
+          {sp.eyebrow}
         </p>
         <h1 className="mt-1 text-2xl sm:text-3xl font-bold text-[#14263D]">
-          Settings
+          {sp.title}
         </h1>
-        <p className="text-sm text-[#4A5A6E] mt-1">
-          Manage your account profile (email only — no phone number stored),
-          preferred language, session persistence, and privacy controls.
-        </p>
+        <p className="text-sm text-[#4A5A6E] mt-1">{sp.subtitle}</p>
       </div>
 
       <form onSubmit={handleSave} className="space-y-6">
-        {/* Account Information (Email only, NO phone number) */}
         <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6 space-y-4">
           <h2 className="text-base font-bold text-[#14263D]">
-            Account Information
+            {sp.accountTitle}
           </h2>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
@@ -111,7 +111,7 @@ export default function SettingsPage() {
                 htmlFor="settings-name"
                 className="block text-xs font-semibold text-[#14263D] mb-1"
               >
-                Full Name
+                {sp.fullName}
               </label>
               <input
                 id="settings-name"
@@ -127,7 +127,7 @@ export default function SettingsPage() {
                 htmlFor="settings-email"
                 className="block text-xs font-semibold text-[#14263D] mb-1"
               >
-                Email Address (Read-only)
+                {sp.emailReadonly}
               </label>
               <input
                 id="settings-email"
@@ -143,7 +143,7 @@ export default function SettingsPage() {
                 htmlFor="settings-language"
                 className="block text-xs font-semibold text-[#14263D] mb-1"
               >
-                Preferred Language
+                {sp.preferredLanguage}
               </label>
               <select
                 id="settings-language"
@@ -153,7 +153,7 @@ export default function SettingsPage() {
               >
                 {SUPPORTED_LANGUAGES.map((lang) => (
                   <option key={lang.code} value={lang.code}>
-                    {lang.native} — {lang.label}
+                    {lang.native} ({lang.label})
                   </option>
                 ))}
               </select>
@@ -164,14 +164,14 @@ export default function SettingsPage() {
                 htmlFor="settings-city"
                 className="block text-xs font-semibold text-[#14263D] mb-1"
               >
-                City
+                {sp.city}
               </label>
               <input
                 id="settings-city"
                 type="text"
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
-                placeholder="e.g., Hyderabad"
+                placeholder={sp.cityPlaceholder}
                 className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2 text-sm focus:border-[#2F5D8A] focus:bg-white focus:outline-none"
               />
             </div>
@@ -181,14 +181,14 @@ export default function SettingsPage() {
                 htmlFor="settings-country"
                 className="block text-xs font-semibold text-[#14263D] mb-1"
               >
-                Country
+                {sp.country}
               </label>
               <input
                 id="settings-country"
                 type="text"
                 value={country}
                 onChange={(e) => setCountry(e.target.value)}
-                placeholder="e.g., India"
+                placeholder={sp.countryPlaceholder}
                 className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3.5 py-2 text-sm focus:border-[#2F5D8A] focus:bg-white focus:outline-none"
               />
             </div>
@@ -199,7 +199,7 @@ export default function SettingsPage() {
                   htmlFor="settings-gender"
                   className="block text-xs font-semibold text-[#14263D] mb-1"
                 >
-                  Gender
+                  {sp.gender}
                 </label>
                 <select
                   id="settings-gender"
@@ -207,11 +207,12 @@ export default function SettingsPage() {
                   onChange={(e) => setGender(e.target.value)}
                   className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-2.5 py-2 text-sm focus:border-[#2F5D8A] focus:bg-white focus:outline-none"
                 >
-                  <option value="">Select</option>
-                  <option value="Female">Female</option>
-                  <option value="Male">Male</option>
-                  <option value="Other">Other</option>
-                  <option value="Prefer not to say">Prefer not to say</option>
+                  <option value="">{sp.genderSelect}</option>
+                  {GENDER_KEYS.map((key) => (
+                    <option key={key} value={key}>
+                      {sp.genderOptions[key]}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -219,7 +220,7 @@ export default function SettingsPage() {
                   htmlFor="settings-dob"
                   className="block text-xs font-semibold text-[#14263D] mb-1"
                 >
-                  Date of Birth
+                  {sp.dob}
                 </label>
                 <input
                   id="settings-dob"
@@ -231,20 +232,16 @@ export default function SettingsPage() {
               </div>
             </div>
           </div>
-          <p className="text-[11px] text-[#738091]">
-            Privacy guarantee: MedExplain does not ask for or store phone
-            numbers on your account profile.
-          </p>
+          <p className="text-[11px] text-[#738091]">{sp.phonePrivacyNote}</p>
         </section>
 
-        {/* Session Persistence */}
         <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6">
           <h2 className="text-base font-bold text-[#14263D] mb-2">
-            Session Preferences
+            {sp.sessionTitle}
           </h2>
           <ToggleRow
-            label="Remember login on this device"
-            description="Keep your session preference saved on your account until you sign out."
+            label={sp.rememberLabel}
+            description={sp.rememberDesc}
             checked={rememberLogin}
             onChange={setRememberLogin}
           />
@@ -273,22 +270,18 @@ export default function SettingsPage() {
             disabled={saving}
             className="rounded-xl bg-[#2F5D8A] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#244B70] disabled:opacity-60 cursor-pointer"
           >
-            {saving ? 'Saving...' : 'Save Settings'}
+            {saving ? t.saving : sp.saveBtn}
           </button>
         </div>
       </form>
 
-      {/* Privacy & Data Deletion */}
       <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6 space-y-4">
         <div>
           <h2 className="text-base font-bold text-[#14263D]">
-            Privacy &amp; Data Controls
+            {sp.privacyTitle}
           </h2>
           <p className="text-sm text-[#4A5A6E] mt-1 leading-relaxed">
-            Before any uploaded text or chat question is sent to Groq or traced
-            in Langfuse, MedExplain automatically masks names, doctor names,
-            emails, phone numbers, addresses, DOBs, Aadhaar-style IDs, and lab
-            IDs.
+            {sp.privacyBody}
           </p>
         </div>
 
@@ -296,36 +289,34 @@ export default function SettingsPage() {
           <div className="rounded-xl bg-[#F8F6F2] border border-[#EAE5DC] p-4 flex flex-col justify-between gap-3">
             <div>
               <p className="text-sm font-bold text-[#14263D]">
-                Delete Saved Reports
+                {sp.deleteReportsTitle}
               </p>
               <p className="text-xs text-[#5C6776] mt-1">
-                Permanently remove individual medical reports and evict their
-                indexed search chunks from the current session.
+                {sp.deleteReportsDesc}
               </p>
             </div>
             <Link
               to="/reports"
               className="inline-flex w-fit rounded-lg border border-[#D9D2C5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#14263D] hover:bg-[#F3EFE8]"
             >
-              Manage in My Reports &rarr;
+              {sp.manageReportsBtn}
             </Link>
           </div>
 
           <div className="rounded-xl bg-[#F8F6F2] border border-[#EAE5DC] p-4 flex flex-col justify-between gap-3">
             <div>
               <p className="text-sm font-bold text-[#14263D]">
-                Delete Family Sub-Profiles
+                {sp.deleteProfilesTitle}
               </p>
               <p className="text-xs text-[#5C6776] mt-1">
-                Removing a family sub-profile deletes all saved reports linked
-                to that profile (at least one profile must remain).
+                {sp.deleteProfilesDesc}
               </p>
             </div>
             <Link
               to="/family"
               className="inline-flex w-fit rounded-lg border border-[#D9D2C5] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#14263D] hover:bg-[#F3EFE8]"
             >
-              Manage in Family Profiles &rarr;
+              {sp.manageProfilesBtn}
             </Link>
           </div>
         </div>

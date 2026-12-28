@@ -130,12 +130,6 @@ Instrumentator().instrument(app).expose(app, endpoint="/metrics")
 SUPPORTED_LANGUAGES: dict[str, str] = {
     "en": "English",
     "te": "Telugu script (తెలుగు)",
-    "hi": "Hindi script (हिन्दी)",
-    "ta": "Tamil script (தமிழ்)",
-    "kn": "Kannada script (ಕನ್ನಡ)",
-    "ml": "Malayalam script (മലയാളം)",
-    "mr": "Marathi script (मराठी)",
-    "ur": "Urdu script (اردو)",
 }
 
 
@@ -145,21 +139,7 @@ def _normalize_lang(raw: Optional[str]) -> str:
 
 
 def _chat_system_prompt(language_code: str) -> str:
-    lang = _normalize_lang(language_code)
-    if lang == "en":
-        return CHAT_SYSTEM_PROMPT_EN
-    if lang == "te":
-        return CHAT_SYSTEM_PROMPT_TE
-    label = SUPPORTED_LANGUAGES[lang]
-    return (
-        f"You are MedExplain, a helpful, calm, patient-education AI assistant.\n\n"
-        f"Reply naturally and conversationally — no forced headings or rigid templates:\n"
-        f"- Answer the user's exact question directly in simple, clear {label}. Be forgiving of typos, mixed-language wording, and casual phrasing.\n"
-        f"- Ground your answer strictly in the provided retrieved report parameters and MedlinePlus/NIH/WHO glossary context. If details are missing, say so clearly.\n"
-        f"- Keep everything educational only: NEVER diagnose any disease or condition, and NEVER prescribe medicines or recommend starting, stopping, or changing any treatment or dose.\n"
-        f"- Include a brief reminder to consult a qualified doctor only when relevant to the user's question.\n"
-        f"- Always reply in {label}."
-    )
+    return CHAT_SYSTEM_PROMPT_TE if _normalize_lang(language_code) == "te" else CHAT_SYSTEM_PROMPT_EN
 
 
 class RegisterRequest(BaseModel):
@@ -1429,7 +1409,10 @@ def chat(
 
 
 @app.post("/transcribe")
-async def transcribe_audio(file: UploadFile = File(...)):
+async def transcribe_audio(
+    file: UploadFile = File(...),
+    language: Optional[str] = Form(default=None),
+):
     file_bytes = await file.read()
     if not file_bytes:
         raise HTTPException(status_code=400, detail="The uploaded audio file is empty.")
@@ -1444,6 +1427,7 @@ async def transcribe_audio(file: UploadFile = File(...)):
             detail="Unsupported audio format. Please upload WebM, WAV, MP3, M4A, OGG, or MP4 audio.",
         )
 
+    resolved_lang = _normalize_lang(language)
     whisper_model = (
         os.getenv("GROQ_WHISPER_MODEL", GROQ_WHISPER_MODEL).strip()
         or "whisper-large-v3-turbo"
@@ -1454,6 +1438,7 @@ async def transcribe_audio(file: UploadFile = File(...)):
         transcription = client.audio.transcriptions.create(
             file=(filename, file_bytes),
             model=whisper_model,
+            language=resolved_lang,
         )
     except Exception as exc:
         raise HTTPException(
@@ -1464,7 +1449,10 @@ async def transcribe_audio(file: UploadFile = File(...)):
     text = getattr(transcription, "text", None)
     if text is None and isinstance(transcription, dict):
         text = transcription.get("text", "")
-    return {"text": redact_pii((text or "").strip())}
+    return {
+        "text": redact_pii((text or "").strip()),
+        "language": resolved_lang,
+    }
 
 
 @app.post("/speak")

@@ -10,11 +10,12 @@ import {
   formatFileSize,
   normalizeStatus,
 } from '../utils/formatters.js'
+import { getText } from '../utils/i18n.js'
 
 const TrendChart = lazy(() => import('../components/TrendChart.jsx'))
 
-function formatToday() {
-  return new Date().toLocaleDateString('en-IN', {
+function formatToday(locale) {
+  return new Date().toLocaleDateString(locale, {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
@@ -47,6 +48,10 @@ export default function DashboardPage() {
     trendNote,
   } = useAuth()
 
+  const t = getText(language)
+  const d = t.dashboard
+  const profileName = activeProfile?.name || t.selfLabel
+
   const uploadSectionRef = useRef(null)
   const fileInputRef = useRef(null)
 
@@ -58,6 +63,7 @@ export default function DashboardPage() {
   const [uploadSuccess, setUploadSuccess] = useState('')
   const [uploadError, setUploadError] = useState('')
   const [confirmDeleteId, setConfirmDeleteId] = useState(null)
+  const [deletingId, setDeletingId] = useState(null)
   const [exportingId, setExportingId] = useState(null)
   const [loadingDemo, setLoadingDemo] = useState(false)
   const [demoMessage, setDemoMessage] = useState('')
@@ -108,7 +114,7 @@ export default function DashboardPage() {
     const lowerName = file.name.toLowerCase()
     const isValid = ACCEPTED_EXTENSIONS.some((ext) => lowerName.endsWith(ext))
     if (!isValid) {
-      setUploadError('Please select a PDF, JPG, JPEG, or PNG file.')
+      setUploadError(d.invalidFileType)
       setSelectedFile(null)
       return
     }
@@ -131,20 +137,16 @@ export default function DashboardPage() {
         )
         const data = await res.json().catch(() => null)
         if (!res.ok) {
-          throw new Error(data?.detail || `Could not seed demo reports (${res.status}).`)
+          throw new Error(data?.detail || d.demoError)
         }
         await refreshReports()
-        setDemoMessage(
-          `Loaded 2 sample lab reports (June & December 2026) for ${activeProfile?.name || 'Self'}.`
-        )
+        setDemoMessage(d.demoLoaded(profileName))
       } else {
         loadGuestDemoReports(DEMO_REPORTS)
-        setDemoMessage(
-          'Loaded 2 sample lab reports (June & December 2026) for guest preview.'
-        )
+        setDemoMessage(d.demoLoaded(profileName))
       }
     } catch (err) {
-      setUploadError(err.message || 'Could not load demo reports.')
+      setUploadError(err.message || d.demoError)
     } finally {
       setLoadingDemo(false)
     }
@@ -162,11 +164,7 @@ export default function DashboardPage() {
         if (event.lengthComputable) {
           const pct = Math.min(95, Math.round((event.loaded / event.total) * 100))
           setUploadProgress(pct)
-          if (pct >= 95) {
-            setUploadStatus('Processing report & redacting PII...')
-          } else {
-            setUploadStatus(`Uploading (${pct}%)...`)
-          }
+          setUploadStatus(pct >= 95 ? d.processingPii : d.uploadingPct(pct))
         }
       }
       xhr.onload = () => {
@@ -185,23 +183,21 @@ export default function DashboardPage() {
           )
         }
       }
-      xhr.onerror = () =>
-        reject(new Error('Unable to reach the MedExplain API. Please retry.'))
-      xhr.ontimeout = () =>
-        reject(new Error('Upload timed out while the server was busy. Please retry.'))
+      xhr.onerror = () => reject(new Error(d.apiUnreachable))
+      xhr.ontimeout = () => reject(new Error(d.uploadTimeout))
       xhr.send(formData)
     })
 
   const handleUpload = async (event) => {
     event.preventDefault()
     if (!selectedFile) {
-      setUploadError('Please choose a medical report file first.')
+      setUploadError(d.selectFileFirst)
       return
     }
 
     setUploading(true)
     setUploadProgress(5)
-    setUploadStatus('Starting upload...')
+    setUploadStatus(d.startingUpload)
     setUploadSuccess('')
     setUploadError('')
     setDemoMessage('')
@@ -215,11 +211,11 @@ export default function DashboardPage() {
 
       const routeId = registerSessionReport(payload)
       setSelectedFile(null)
-      setUploadSuccess('Report analyzed successfully. Opening report details...')
+      setUploadSuccess(d.uploadSuccess)
       if (payload?.saved) await refreshReports()
       navigate(`/reports/${routeId}`)
     } catch (err) {
-      setUploadError(err.message || 'Unable to reach the MedExplain API.')
+      setUploadError(err.message || d.apiUnreachable)
     } finally {
       setUploading(false)
       setUploadStatus('')
@@ -237,7 +233,7 @@ export default function DashboardPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ report }),
       })
-      if (!res.ok) throw new Error(`PDF export failed (${res.status}).`)
+      if (!res.ok) throw new Error(t.reportsPage.pdfError)
       const blob = await res.blob()
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
@@ -248,9 +244,20 @@ export default function DashboardPage() {
       link.remove()
       URL.revokeObjectURL(url)
     } catch (err) {
-      setUploadError(err.message || 'Could not export PDF summary.')
+      setUploadError(err.message || t.reportsPage.pdfError)
     } finally {
       setExportingId(null)
+    }
+  }
+
+  const handleConfirmDelete = async (reportId) => {
+    setDeletingId(reportId)
+    try {
+      const ok = await deleteReport(reportId)
+      if (ok) await refreshReports()
+    } finally {
+      setDeletingId(null)
+      setConfirmDeleteId(null)
     }
   }
 
@@ -268,55 +275,39 @@ export default function DashboardPage() {
 
   return (
     <main className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-8 space-y-6">
-      {/* Greeting Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-[#2A8C82]">
-            {formatToday()}
+            {formatToday(t.dateLocale)}
           </p>
           <h1 className="mt-1 text-2xl sm:text-3xl font-bold text-[#14263D]">
-            {user ? `Good day, ${user.name}` : 'Health Overview'}
+            {d.greeting(user?.name || '')}
           </h1>
           <p className="text-sm text-[#4A5A6E] mt-1">
-            {user
-              ? `Viewing records for ${activeProfile?.name || 'Self'}. All personal identifiers are redacted before AI analysis.`
-              : 'Upload a report immediately, load sample demo reports, or sign in to save your family history.'}
+            {d.subtitle(profileName)}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleLoadDemoData}
-            disabled={loadingDemo}
-            className="rounded-xl border border-[#CFE7E3] bg-[#ECF6F4] px-4 py-2 text-xs font-semibold text-[#2A8C82] hover:bg-[#DCF0EC] disabled:opacity-60 transition-colors cursor-pointer"
-          >
-            {loadingDemo ? 'Loading Demo...' : 'Load Demo Data'}
-          </button>
-
-          {!user && (
-            <Link
-              to="/login"
-              className="rounded-xl bg-[#2F5D8A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#244B70] transition-colors"
-            >
-              Sign In to Save
-            </Link>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={handleLoadDemoData}
+          disabled={loadingDemo}
+          className="rounded-xl border border-[#CFE7E3] bg-[#ECF6F4] px-4 py-2 text-xs font-semibold text-[#2A8C82] hover:bg-[#DCF0EC] disabled:opacity-60 transition-colors cursor-pointer"
+        >
+          {loadingDemo ? d.loadingDemo : d.loadDemo}
+        </button>
       </div>
 
-      {/* Welcome Banner */}
       <section className="rounded-2xl bg-[#14263D] text-white p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6 shadow-xs">
         <div className="space-y-2 max-w-2xl">
           <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7CC7BE]">
-            Patient Education Workspace &middot; {activeProfile?.name || 'Self'}
+            {d.bannerEyebrow} &middot; {profileName}
           </p>
           <h2 className="text-2xl sm:text-3xl font-bold leading-tight">
-            Understand Your Health Reports with Confidence
+            {d.bannerHeading}
           </h2>
           <p className="text-sm text-slate-300 leading-relaxed">
-            Upload your medical reports and understand your laboratory results
-            in simple English or Telugu.
+            {d.bannerDesc}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -325,13 +316,13 @@ export default function DashboardPage() {
             onClick={handleBannerUploadClick}
             className="rounded-xl bg-[#2A8C82] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#22746C] transition-colors cursor-pointer"
           >
-            Upload a Report
+            {d.uploadReportBtn}
           </button>
           <Link
             to="/reports"
             className="rounded-xl border border-white/25 bg-white/10 px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/20 transition-colors"
           >
-            View Previous Reports
+            {d.viewPreviousBtn}
           </Link>
         </div>
       </section>
@@ -345,12 +336,11 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Family Profile Switcher */}
       {user && (
         <section className="rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-4 sm:p-5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-[#5C6776] mr-2">
-              Active Profile
+              {d.activeProfileLabel}
             </span>
             {profiles.map((profile) => (
               <button
@@ -376,14 +366,14 @@ export default function DashboardPage() {
                   type="text"
                   value={newProfileName}
                   onChange={(e) => setNewProfileName(e.target.value)}
-                  placeholder="Amma, Nanna..."
+                  placeholder={d.profilePlaceholder}
                   className="w-36 rounded-full border border-[#D9D2C5] bg-white px-3 py-1 text-xs focus:border-[#2F5D8A] focus:outline-none"
                 />
                 <button
                   type="submit"
                   className="rounded-full bg-[#2F5D8A] px-3 py-1 text-xs font-semibold text-white cursor-pointer"
                 >
-                  Save
+                  {t.save}
                 </button>
                 <button
                   type="button"
@@ -394,7 +384,7 @@ export default function DashboardPage() {
                   }}
                   className="text-xs text-[#5C6776] px-1 cursor-pointer"
                 >
-                  Cancel
+                  {t.cancel}
                 </button>
               </form>
             ) : (
@@ -403,7 +393,7 @@ export default function DashboardPage() {
                 onClick={() => setShowAddProfile(true)}
                 className="rounded-full border border-dashed border-[#C9C1B2] bg-white px-3.5 py-1.5 text-xs font-medium text-[#4A5A6E] hover:border-[#2F5D8A] hover:text-[#2F5D8A] cursor-pointer"
               >
-                + Add Profile
+                {d.addProfileBtn}
               </button>
             )}
 
@@ -411,7 +401,7 @@ export default function DashboardPage() {
               to="/family"
               className="ml-auto text-xs font-semibold text-[#2F5D8A] hover:underline"
             >
-              Manage Profiles &rarr;
+              {d.manageProfiles}
             </Link>
           </div>
           {profileError && (
@@ -420,66 +410,64 @@ export default function DashboardPage() {
         </section>
       )}
 
-      {/* 4 Live Summary Stat Cards */}
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl bg-white border border-[#E6E1D7] p-5 shadow-xs">
-          <p className="text-xs font-medium text-[#5C6776]">Total Reports</p>
+          <p className="text-xs font-medium text-[#5C6776]">{d.statTotalReports}</p>
           <p className="mt-2 text-3xl font-bold text-[#14263D]">
             {stats.totalReports}
           </p>
           <p className="mt-1 text-[11px] text-[#738091]">
-            {user ? `For ${activeProfile?.name || 'Self'}` : 'Session preview'}
+            {d.statForProfile(profileName)}
           </p>
         </div>
 
         <div className="rounded-2xl bg-white border border-[#E6E1D7] p-5 shadow-xs">
           <p className="text-xs font-medium text-[#5C6776]">
-            Parameters Within Range
+            {d.statWithinRange}
           </p>
           <p className="mt-2 text-3xl font-bold text-[#2A8C82]">
             {stats.withinRange}
           </p>
           <p className="mt-1 text-[11px] text-[#738091]">
-            Checked against lab ranges
+            {d.statWithinRangeSub}
           </p>
         </div>
 
         <div className="rounded-2xl bg-white border border-[#E6E1D7] p-5 shadow-xs">
           <p className="text-xs font-medium text-[#5C6776]">
-            Needs Verification
+            {d.statNeedsVerification}
           </p>
           <p className="mt-2 text-3xl font-bold text-[#B47A1F]">
             {stats.needsVerification}
           </p>
           <p className="mt-1 text-[11px] text-[#738091]">
-            Review or confirm manually
+            {d.statNeedsVerificationSub}
           </p>
         </div>
 
         <div className="rounded-2xl bg-white border border-[#E6E1D7] p-5 shadow-xs">
           <p className="text-xs font-medium text-[#5C6776]">
-            Uploaded This Month
+            {d.statThisMonth}
           </p>
           <p className="mt-2 text-3xl font-bold text-[#2F5D8A]">
             {stats.uploadedThisMonth}
           </p>
           <p className="mt-1 text-[11px] text-[#738091]">
-            Current calendar month
+            {d.statThisMonthSub}
           </p>
         </div>
       </section>
 
-      {/* Quick Upload + Recent Reports */}
       <div className="grid gap-6 lg:grid-cols-12">
         <section
           ref={uploadSectionRef}
           className="lg:col-span-5 rounded-2xl bg-white border border-[#E6E1D7] shadow-xs p-6"
         >
           <h2 className="text-base font-bold text-[#14263D]">
-            Quick Report Upload
+            {d.quickUploadTitle}
           </h2>
           <p className="mt-1 text-xs text-[#5C6776]">
-            Digital PDFs, scanned PDFs, and JPG/PNG images (Groq Vision OCR).
+            {d.quickUploadDesc}
           </p>
 
           <form onSubmit={handleUpload} className="mt-4 space-y-4">
@@ -513,16 +501,16 @@ export default function DashboardPage() {
                     {selectedFile.name}
                   </p>
                   <p className="text-xs text-[#5C6776] mt-0.5">
-                    {formatFileSize(selectedFile.size)} &middot; Click to change
+                    {formatFileSize(selectedFile.size)} &middot; {d.clickToChange}
                   </p>
                 </div>
               ) : (
                 <div>
                   <p className="text-sm font-medium text-[#14263D]">
-                    Click to upload or drag &amp; drop
+                    {d.dropClick}
                   </p>
                   <p className="text-xs text-[#5C6776] mt-0.5">
-                    PDF, JPG, JPEG, or PNG (up to 10 MB)
+                    {d.dropHint}
                   </p>
                 </div>
               )}
@@ -531,7 +519,7 @@ export default function DashboardPage() {
             {uploading && (
               <div className="space-y-1.5" aria-live="polite">
                 <div className="flex items-center justify-between text-[11px] font-medium text-[#4A5A6E]">
-                  <span>{uploadStatus || 'Processing report...'}</span>
+                  <span>{uploadStatus || d.processingPii}</span>
                   <span>{uploadProgress}%</span>
                 </div>
                 <div className="h-2 w-full rounded-full bg-[#EFEBE3] overflow-hidden">
@@ -569,7 +557,7 @@ export default function DashboardPage() {
               {uploading && (
                 <span className="h-4 w-4 rounded-full border-2 border-white/40 border-t-white animate-spin" />
               )}
-              {uploading ? uploadStatus || 'Analyzing report...' : 'Analyze Report'}
+              {uploading ? uploadStatus || d.processingPii : d.analyzeBtn}
             </button>
           </form>
         </section>
@@ -578,19 +566,17 @@ export default function DashboardPage() {
           <div className="flex items-center justify-between gap-2 mb-4">
             <div>
               <h2 className="text-base font-bold text-[#14263D]">
-                Recent Reports
+                {d.recentReportsTitle}
               </h2>
               <p className="text-xs text-[#5C6776]">
-                {user
-                  ? `Latest records for ${activeProfile?.name || 'Self'}`
-                  : 'Demo preview records'}
+                {d.recentReportsSub(profileName)}
               </p>
             </div>
             <Link
               to="/reports"
               className="text-xs font-semibold text-[#2F5D8A] hover:underline"
             >
-              View All &rarr;
+              {d.viewAll}
             </Link>
           </div>
 
@@ -602,16 +588,15 @@ export default function DashboardPage() {
 
           {historyLoading ? (
             <p className="text-sm text-[#5C6776] py-10 text-center">
-              Loading saved reports...
+              {d.loadingSaved}
             </p>
           ) : visibleReports.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center rounded-xl border border-dashed border-[#D9D2C5] bg-[#F8F6F2] px-6 py-10 text-center">
               <p className="text-sm font-medium text-[#14263D]">
-                No reports yet for this profile.
+                {d.emptyReportsTitle}
               </p>
               <p className="text-xs text-[#5C6776] mt-1">
-                Upload a report or click <strong>Load Demo Data</strong> to
-                preview charts and summaries.
+                {d.emptyReportsDesc}
               </p>
             </div>
           ) : (
@@ -622,11 +607,13 @@ export default function DashboardPage() {
                   const st = normalizeStatus(p.status)
                   return st === 'High' || st === 'Low'
                 }).length
-                const processingLabel = report.manually_verified
+                const rawProcessing = report.manually_verified
                   ? 'Verified'
                   : report.ocr_used
                     ? 'OCR Extracted'
                     : 'Analyzed'
+                const processingLabel =
+                  t.processingStatus[rawProcessing] || rawProcessing
                 return (
                   <div
                     key={routeKey}
@@ -635,10 +622,10 @@ export default function DashboardPage() {
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-sm font-bold text-[#14263D]">
-                          {report.report_type || 'General Lab Report'}
+                          {report.report_type || t.reportDetail}
                         </p>
                         <span className="rounded-full bg-[#EBF2F8] border border-[#CFE0EE] px-2 py-0.5 text-[10px] font-semibold text-[#2F5D8A]">
-                          {activeProfile?.name || 'Self'}
+                          {profileName}
                         </span>
                         <span className="rounded-full bg-[#ECF6F4] border border-[#CFE7E3] px-2 py-0.5 text-[10px] font-semibold text-[#2A8C82]">
                           {processingLabel}
@@ -647,9 +634,9 @@ export default function DashboardPage() {
                       <p className="text-xs text-[#5C6776]">
                         {report.report_date ||
                           String(report.created_at || '').slice(0, 10) ||
-                          'Date unknown'}{' '}
-                        &middot; {(report.parameters || []).length} parameters
-                        {flags > 0 ? ` · ${flags} flagged` : ''}
+                          t.dateUnknown}{' '}
+                        &middot; {t.parametersCount((report.parameters || []).length)}
+                        {flags > 0 ? ` · ${t.flaggedCount(flags)}` : ''}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -657,7 +644,7 @@ export default function DashboardPage() {
                         to={`/reports/${routeKey}`}
                         className="rounded-lg bg-[#2F5D8A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#244B70]"
                       >
-                        View Details
+                        {t.viewDetails}
                       </Link>
                       <button
                         type="button"
@@ -665,27 +652,25 @@ export default function DashboardPage() {
                         disabled={exportingId === routeKey}
                         className="rounded-lg border border-[#E6E1D7] bg-white px-3 py-1.5 text-xs font-semibold text-[#14263D] hover:bg-[#F8F6F2] disabled:opacity-60 cursor-pointer"
                       >
-                        {exportingId === routeKey ? 'PDF...' : 'PDF'}
+                        {exportingId === routeKey ? t.pdfBusy : t.pdf}
                       </button>
                       {user && report.saved && (
                         confirmDeleteId === report.report_id ? (
                           <span className="inline-flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={async () => {
-                                await deleteReport(report.report_id)
-                                setConfirmDeleteId(null)
-                              }}
-                              className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                              disabled={deletingId === report.report_id}
+                              onClick={() => handleConfirmDelete(report.report_id)}
+                              className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white disabled:opacity-60 cursor-pointer"
                             >
-                              Confirm
+                              {deletingId === report.report_id ? t.deleting : t.confirm}
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(null)}
                               className="text-xs text-[#5C6776] px-1 cursor-pointer"
                             >
-                              Cancel
+                              {t.cancel}
                             </button>
                           </span>
                         ) : (
@@ -694,7 +679,7 @@ export default function DashboardPage() {
                             onClick={() => setConfirmDeleteId(report.report_id)}
                             className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
                           >
-                            Delete
+                            {t.delete}
                           </button>
                         )
                       )}
@@ -707,24 +692,23 @@ export default function DashboardPage() {
         </section>
       </div>
 
-      {/* Health Trends Preview */}
       {user && activeProfileId && savedReports.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-[#14263D]">
-              Health Trends Preview
+              {d.trendsPreviewTitle}
             </h2>
             <Link
               to="/trends"
               className="text-xs font-semibold text-[#2F5D8A] hover:underline"
             >
-              Open Before vs. After Compare &rarr;
+              {d.openBeforeAfter}
             </Link>
           </div>
           <Suspense
             fallback={
               <div className="rounded-2xl bg-white border border-[#E6E1D7] p-6 text-center text-sm text-[#5C6776]">
-                Loading trend chart...
+                {d.loadingChart}
               </div>
             }
           >
@@ -739,19 +723,20 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Doctor Prep Preview */}
       {latestReport && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-[#14263D]">
-              Doctor Prep Preview ({latestReport.report_type}
-              {latestReport.report_date ? ` · ${latestReport.report_date}` : ''})
+              {d.doctorPrepPreview(
+                latestReport.report_type || t.reportDetail,
+                latestReport.report_date
+              )}
             </h2>
             <Link
               to="/doctor-prep"
               className="text-xs font-semibold text-[#2F5D8A] hover:underline"
             >
-              Open Doctor Prep &rarr;
+              {d.openDoctorPrep}
             </Link>
           </div>
           <DoctorPrepCard
