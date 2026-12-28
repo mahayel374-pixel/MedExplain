@@ -127,3 +127,63 @@ test('DashboardPage includes requested Welcome Banner, upload progress, and dele
   assert.match(dash, /upload\.onprogress/)
   assert.match(dash, /confirmDeleteId/)
 })
+
+test('speech helper maps all 8 languages, strips markdown, and matches voices', async () => {
+  const {
+    SPEECH_LOCALES,
+    getSpeechLocale,
+    pickVoiceForLocale,
+    stripMarkdownForSpeech,
+  } = await import('../src/utils/speech.js')
+
+  assert.deepEqual(SPEECH_LOCALES, {
+    en: 'en-IN',
+    te: 'te-IN',
+    hi: 'hi-IN',
+    ta: 'ta-IN',
+    kn: 'kn-IN',
+    ml: 'ml-IN',
+    mr: 'mr-IN',
+    ur: 'ur-PK',
+  })
+  assert.equal(getSpeechLocale('te'), 'te-IN')
+  assert.equal(getSpeechLocale('unknown'), 'en-IN')
+
+  const cleaned = stripMarkdownForSpeech(
+    '## Summary\n**Hemoglobin** is `13.2` g/dL. See [MedlinePlus](https://medlineplus.gov).\n- Stay hydrated'
+  )
+  assert.equal(
+    cleaned,
+    'Summary Hemoglobin is 13.2 g/dL. See MedlinePlus. Stay hydrated'
+  )
+
+  const voices = [
+    { name: 'EN US', lang: 'en-US' },
+    { name: 'TE IN', lang: 'te-IN' },
+    { name: 'HI', lang: 'hi-IN' },
+  ]
+  assert.equal(pickVoiceForLocale(voices, 'te-IN')?.name, 'TE IN')
+  assert.equal(pickVoiceForLocale(voices, 'en-IN')?.name, 'EN US')
+  assert.equal(pickVoiceForLocale(voices, 'kn-IN'), null)
+})
+
+test('ReportDetailPage and AssistantPage wire per-message Read Aloud buttons', () => {
+  for (const rel of [
+    'src/pages/ReportDetailPage.jsx',
+    'src/pages/AssistantPage.jsx',
+  ]) {
+    const src = read(rel)
+    assert.match(src, /useSpeechSynthesis\(language\)/)
+    assert.match(src, /toggleSpeak\(/)
+    assert.match(src, /stopSpeech\(\)/)
+    assert.match(src, /t\.readMessageAloud/)
+    assert.match(src, /t\.stopReading/)
+    assert.match(src, /aria-pressed=/)
+  }
+
+  const i18n = read('src/utils/i18n.js')
+  assert.match(i18n, /readMessageAloud: 'Read Aloud'/)
+  assert.match(i18n, /stopReading: 'Stop'/)
+  assert.match(i18n, /readMessageAloud: 'వినండి'/)
+  assert.match(i18n, /stopReading: 'ఆపు'/)
+})

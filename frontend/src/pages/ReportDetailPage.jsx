@@ -10,6 +10,7 @@ import { useAuth } from '../context/AuthContext.jsx'
 import { fetchWithRetry } from '../utils/fetchWithRetry.js'
 import { API_URL, formatDisplayValue } from '../utils/formatters.js'
 import { getLanguageMeta, getText } from '../utils/i18n.js'
+import { useSpeechSynthesis } from '../utils/speech.js'
 
 function getTranslationCacheKey(report, trendNote, lang) {
   if (!report || !lang || lang === 'en') return ''
@@ -99,11 +100,17 @@ export default function ReportDetailPage() {
   const [savingParams, setSavingParams] = useState(false)
   const [editError, setEditError] = useState('')
 
-  // TTS state
+  // TTS state (summary mp3 + per-message browser speechSynthesis)
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [speakError, setSpeakError] = useState('')
   const [audioUrl, setAudioUrl] = useState('')
   const audioRef = useRef(null)
+  const {
+    speakingId,
+    isSupported: speechSupported,
+    toggleSpeak,
+    stopSpeech,
+  } = useSpeechSynthesis(language)
 
   // PDF Export state
   const [exportingPdf, setExportingPdf] = useState(false)
@@ -150,11 +157,12 @@ export default function ReportDetailPage() {
     setSpeakError('')
     setExportError('')
     setQuestion('')
+    stopSpeech()
     setAudioUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev)
       return ''
     })
-  }, [id, profileRevision])
+  }, [id, profileRevision, stopSpeech])
 
   // Clear old TTS audio when switching languages so audio always matches visible language
   useEffect(() => {
@@ -1092,6 +1100,32 @@ export default function ReportDetailPage() {
                       }`}
                     >
                       <p className="whitespace-pre-wrap">{displayContent}</p>
+                      {msg.role === 'assistant' && speechSupported && (
+                        <div className="mt-2.5 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => toggleSpeak(`report-msg-${idx}`, displayContent, language)}
+                            aria-label={
+                              speakingId === `report-msg-${idx}`
+                                ? t.stopReading
+                                : t.readMessageAloud
+                            }
+                            aria-pressed={speakingId === `report-msg-${idx}`}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                              speakingId === `report-msg-${idx}`
+                                ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                : 'border-[#E6E1D7] bg-[#F8F6F2] text-[#2F5D8A] hover:bg-[#EBF2F8]'
+                            }`}
+                          >
+                            <span aria-hidden="true">
+                              {speakingId === `report-msg-${idx}` ? '⏹' : '🔊'}
+                            </span>
+                            {speakingId === `report-msg-${idx}`
+                              ? t.stopReading
+                              : t.readMessageAloud}
+                          </button>
+                        </div>
+                      )}
                       {msg.role === 'assistant' && details.length > 0 && (
                         <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
                           <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-1">

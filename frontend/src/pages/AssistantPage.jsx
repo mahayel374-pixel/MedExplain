@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext.jsx'
 import { fetchWithRetry } from '../utils/fetchWithRetry.js'
 import { API_URL } from '../utils/formatters.js'
 import { getLanguageMeta, getText } from '../utils/i18n.js'
+import { useSpeechSynthesis } from '../utils/speech.js'
 
 function badgeTone(publisher = '') {
   const pub = publisher.toLowerCase()
@@ -27,6 +28,12 @@ export default function AssistantPage() {
   } = useAuth()
   const t = getText(language)
   const langMeta = getLanguageMeta(language)
+  const {
+    speakingId,
+    isSupported: speechSupported,
+    toggleSpeak,
+    stopSpeech,
+  } = useSpeechSynthesis(language)
 
   const reports = useMemo(
     () => (user ? savedReports : Object.values(sessionReports || {})),
@@ -49,7 +56,8 @@ export default function AssistantPage() {
     setHistory([])
     setSelectedReportId('')
     setError('')
-  }, [profileRevision])
+    stopSpeech()
+  }, [profileRevision, stopSpeech])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -244,6 +252,32 @@ export default function AssistantPage() {
                   }`}
                 >
                   <p className="whitespace-pre-wrap">{msg.content}</p>
+                  {msg.role === 'assistant' && speechSupported && (
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleSpeak(`assistant-msg-${idx}`, msg.content, language)}
+                        aria-label={
+                          speakingId === `assistant-msg-${idx}`
+                            ? t.stopReading
+                            : t.readMessageAloud
+                        }
+                        aria-pressed={speakingId === `assistant-msg-${idx}`}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          speakingId === `assistant-msg-${idx}`
+                            ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                            : 'border-[#E6E1D7] bg-[#F8F6F2] text-[#2F5D8A] hover:bg-[#EBF2F8]'
+                        }`}
+                      >
+                        <span aria-hidden="true">
+                          {speakingId === `assistant-msg-${idx}` ? '⏹' : '🔊'}
+                        </span>
+                        {speakingId === `assistant-msg-${idx}`
+                          ? t.stopReading
+                          : t.readMessageAloud}
+                      </button>
+                    </div>
+                  )}
                   {msg.role === 'assistant' &&
                     Array.isArray(msg.source_details) &&
                     msg.source_details.length > 0 && (
