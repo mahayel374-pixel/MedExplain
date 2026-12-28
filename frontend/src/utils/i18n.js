@@ -79,6 +79,7 @@ export const UI_TEXT = {
       closeMenu: 'Close navigation menu',
       openAccountMenu: 'Open account menu',
       signInSave: 'Sign In / Save History',
+      askAssistantFab: 'Ask AI Assistant',
     },
 
     // Landing Page
@@ -638,6 +639,7 @@ export const UI_TEXT = {
       closeMenu: 'మెనూ మూసివేయండి',
       openAccountMenu: 'ఖాతా మెనూ తెరవండి',
       signInSave: 'సైన్ ఇన్ / చరిత్ర సేవ్',
+      askAssistantFab: 'AI సహాయకుడిని అడగండి',
     },
 
     landing: {

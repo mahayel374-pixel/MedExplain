@@ -228,3 +228,16 @@ test('ReportDetailPage and AssistantPage wire Copy and Edit message controls wit
     assert.match(src, /slice\(0, idx\)/)
   }
 })
+
+test('AppShell renders floating AI Assistant button hidden on /assistant and /reports/:id', async () => {
+  const { UI_TEXT } = await import('../src/utils/i18n.js')
+  assert.equal(UI_TEXT.en.nav.askAssistantFab, 'Ask AI Assistant')
+  assert.equal(UI_TEXT.te.nav.askAssistantFab, 'AI సహాయకుడిని అడగండి')
+
+  const shell = read('src/components/AppShell.jsx')
+  assert.match(shell, /fixed bottom-5 right-5 z-40/)
+  assert.match(shell, /location\.pathname === '\/assistant'/)
+  assert.match(shell, /\^\\\/reports\\\/\[\^\/\]\+/)
+  assert.match(shell, /t\.nav\.askAssistantFab/)
+  assert.match(shell, /bg-\[#2A8C82\]/)
+})

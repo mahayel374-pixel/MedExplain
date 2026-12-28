@@ -68,6 +68,10 @@ export default function AppShell({ children }) {
     return location.pathname === to
   }
 
+  const hideAssistantFab =
+    location.pathname === '/assistant' ||
+    /^\/reports\/[^/]+/.test(location.pathname)
+
   const profileLabel = activeProfile?.name || t.selfLabel
 
   const sidebarContent = (isMobile = false) => (
@@ -367,6 +371,30 @@ export default function AppShell({ children }) {
           <div className="flex-1">{children}</div>
         </div>
       </div>
+
+      {!hideAssistantFab && (
+        <Link
+          to="/assistant"
+          aria-label={t.nav.askAssistantFab}
+          title={t.nav.askAssistantFab}
+          className="no-print fixed bottom-5 right-5 z-40 inline-flex h-12 w-12 items-center justify-center rounded-full bg-[#2A8C82] text-white shadow-lg hover:bg-[#22746C] focus:outline-none focus:ring-2 focus:ring-[#2A8C82]/50 focus:ring-offset-2 transition-colors"
+        >
+          <svg
+            className="h-5 w-5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"
+            />
+          </svg>
+        </Link>
+      )}
     </div>
   )
 }
