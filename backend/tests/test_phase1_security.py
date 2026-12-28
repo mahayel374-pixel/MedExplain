@@ -307,7 +307,43 @@ def test_parse_allowed_origins_supports_multiple_urls_and_strips_slashes():
         "https://preview.vercel.app",
         "http://localhost:5173",
         "http://localhost:5174",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:5174",
     ]
+
+
+def test_classroom_rate_limiter_allows_shared_ip_and_blocks_abuse(monkeypatch):
+    main.reset_rate_limits()
+    assert main.AUTH_RATE_LIMIT_PER_MIN >= 200
+    assert main.CHAT_RATE_LIMIT_PER_MIN >= 200
+    assert main.TRANSCRIBE_RATE_LIMIT_PER_MIN >= 120
+
+    client = TestClient(main.app)
+    headers = {"X-Forwarded-For": "203.0.113.10"}
+
+    # Simulate 55 students on shared college Wi-Fi hitting /health and /auth/login
+    for _ in range(55):
+        r = client.get("/health", headers=headers)
+        assert r.status_code == 200
+        assert r.json() == {"status": "ok"}
+
+    monkeypatch.setenv("AUTH_RATE_LIMIT_PER_MIN", "3")
+    main.reset_rate_limits()
+    for _ in range(3):
+        resp = client.post(
+            "/auth/login",
+            json={"email": "nobody@example.com", "password": "wrong"},
+            headers=headers,
+        )
+        assert resp.status_code == 401
+    blocked = client.post(
+        "/auth/login",
+        json={"email": "nobody@example.com", "password": "wrong"},
+        headers=headers,
+    )
+    assert blocked.status_code == 429
+    assert "Retry-After" in blocked.headers
+    main.reset_rate_limits()
 
 
 def test_rag_low_memory_mode_skips_embeddings_and_uses_keyword_retrieval(monkeypatch):

@@ -1,14 +1,17 @@
+from collections import deque
 from datetime import datetime
 import io
 import json
 import logging
 import os
 import re
+import threading
+import time
 import uuid
 from typing import Any, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from groq import Groq
@@ -45,10 +48,77 @@ def _parse_allowed_origins(raw_value: str) -> list[str]:
         cleaned = item.strip().rstrip("/")
         if cleaned and cleaned not in origins:
             origins.append(cleaned)
-    for local_origin in ("http://localhost:5173", "http://localhost:5174"):
+    for local_origin in (
+        "http://localhost:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:5174",
+    ):
         if local_origin not in origins:
             origins.append(local_origin)
     return origins
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+AUTH_RATE_LIMIT_PER_MIN = _env_int("AUTH_RATE_LIMIT_PER_MIN", 200)
+CHAT_RATE_LIMIT_PER_MIN = _env_int("CHAT_RATE_LIMIT_PER_MIN", 200)
+TRANSCRIBE_RATE_LIMIT_PER_MIN = _env_int("TRANSCRIBE_RATE_LIMIT_PER_MIN", 120)
+
+_rate_lock = threading.Lock()
+_rate_buckets: dict[tuple[str, str], deque[float]] = {}
+
+
+def _get_client_ip(http_request: Optional[Request]) -> str:
+    if http_request is None:
+        return "local"
+    forwarded = http_request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    if http_request.client and http_request.client.host:
+        return http_request.client.host
+    return "unknown"
+
+
+def _check_rate_limit(scope: str, http_request: Optional[Request], limit_per_min: int) -> None:
+    if limit_per_min <= 0:
+        return
+    ip = _get_client_ip(http_request)
+    key = (scope, ip)
+    now = time.monotonic()
+    window_start = now - 60.0
+
+    with _rate_lock:
+        bucket = _rate_buckets.get(key)
+        if bucket is None:
+            bucket = deque()
+            _rate_buckets[key] = bucket
+        while bucket and bucket[0] <= window_start:
+            bucket.popleft()
+        if len(bucket) >= limit_per_min:
+            retry_after = max(1, int(60.0 - (now - bucket[0])))
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Please wait a moment and try again.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        bucket.append(now)
+
+
+def reset_rate_limits() -> None:
+    """Clear in-memory rate-limit buckets (useful for unit tests)."""
+    with _rate_lock:
+        _rate_buckets.clear()
 
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
@@ -443,7 +513,12 @@ def health_check():
 
 
 @app.post("/auth/register")
-def register(request: RegisterRequest):
+def register(request: RegisterRequest, http_request: Request):
+    _check_rate_limit(
+        "auth",
+        http_request,
+        _env_int("AUTH_RATE_LIMIT_PER_MIN", AUTH_RATE_LIMIT_PER_MIN),
+    )
     email = (request.email or "").strip().lower()
     password = request.password or ""
     name = (request.name or "").strip()
@@ -515,7 +590,12 @@ def update_me(
 
 
 @app.post("/auth/login")
-def login(request: LoginRequest):
+def login(request: LoginRequest, http_request: Request):
+    _check_rate_limit(
+        "auth",
+        http_request,
+        _env_int("AUTH_RATE_LIMIT_PER_MIN", AUTH_RATE_LIMIT_PER_MIN),
+    )
     email = (request.email or "").strip().lower()
     password = request.password or ""
 
@@ -1255,8 +1335,14 @@ def seed_demo_reports(
 @app.post("/chat")
 def chat(
     request: ChatRequest,
+    http_request: Request,
     authorization: Optional[str] = Header(default=None),
 ):
+    _check_rate_limit(
+        "chat",
+        http_request,
+        _env_int("CHAT_RATE_LIMIT_PER_MIN", CHAT_RATE_LIMIT_PER_MIN),
+    )
     question = (request.question or "").strip()
     if not question:
         raise HTTPException(status_code=400, detail="Please enter a question.")
@@ -1410,9 +1496,15 @@ def chat(
 
 @app.post("/transcribe")
 async def transcribe_audio(
+    http_request: Request,
     file: UploadFile = File(...),
     language: Optional[str] = Form(default=None),
 ):
+    _check_rate_limit(
+        "transcribe",
+        http_request,
+        _env_int("TRANSCRIBE_RATE_LIMIT_PER_MIN", TRANSCRIBE_RATE_LIMIT_PER_MIN),
+    )
     file_bytes = await file.read()
     if not file_bytes:
         raise HTTPException(status_code=400, detail="The uploaded audio file is empty.")
