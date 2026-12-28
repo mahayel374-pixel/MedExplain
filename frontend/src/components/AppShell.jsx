@@ -377,20 +377,67 @@ export default function AppShell({ children }) {
           to="/assistant"
           aria-label={t.nav.askAssistantFab}
           title={t.nav.askAssistantFab}
-          className="no-print fixed bottom-5 right-5 z-40 inline-flex h-12 w-12 items-center justify-center rounded-full bg-[#2A8C82] text-white shadow-lg hover:bg-[#22746C] focus:outline-none focus:ring-2 focus:ring-[#2A8C82]/50 focus:ring-offset-2 transition-colors"
+          className="no-print fixed bottom-5 right-5 z-40 group inline-flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-[#2A8C82] to-[#1E4B6E] text-white shadow-lg ring-2 ring-white/80 hover:shadow-xl hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 focus:ring-[#2A8C82] focus:ring-offset-2 transition-all"
         >
+          {/* Subtle online status dot */}
+          <span
+            aria-hidden="true"
+            className="absolute -top-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center"
+          >
+            <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60 animate-ping" />
+            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white" />
+          </span>
+
+          {/* Friendly AI Robot SVG with antenna, rounded head, bright eyes, and sparkle */}
           <svg
-            className="h-5 w-5"
+            className="h-7 w-7"
+            viewBox="0 0 28 28"
             fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            viewBox="0 0 24 24"
+            xmlns="http://www.w3.org/2000/svg"
             aria-hidden="true"
           >
+            {/* Antenna */}
             <path
+              d="M14 5.5V8.5"
+              stroke="currentColor"
+              strokeWidth="1.8"
               strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"
+            />
+            <circle cx="14" cy="4.2" r="1.6" fill="#7FE3D6" />
+
+            {/* Side ears */}
+            <rect x="3.5" y="13.5" width="2.2" height="5" rx="1.1" fill="currentColor" fillOpacity="0.85" />
+            <rect x="22.3" y="13.5" width="2.2" height="5" rx="1.1" fill="currentColor" fillOpacity="0.85" />
+
+            {/* Rounded robot head */}
+            <rect
+              x="6"
+              y="8.5"
+              width="16"
+              height="13.5"
+              rx="5"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              fill="currentColor"
+              fillOpacity="0.14"
+            />
+
+            {/* Distinct glowing eyes */}
+            <circle cx="11" cy="14.5" r="1.6" fill="#FFFFFF" />
+            <circle cx="17" cy="14.5" r="1.6" fill="#FFFFFF" />
+
+            {/* Calm friendly smile */}
+            <path
+              d="M11.5 18.2C12.2 19 13.1 19.3 14 19.3C14.9 19.3 15.8 19 16.5 18.2"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            />
+
+            {/* Tiny AI sparkle accent */}
+            <path
+              d="M22.5 5.2L23.1 6.7L24.6 7.3L23.1 7.9L22.5 9.4L21.9 7.9L20.4 7.3L21.9 6.7L22.5 5.2Z"
+              fill="#B9F5ED"
             />
           </svg>
         </Link>
