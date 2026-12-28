@@ -202,3 +202,29 @@ test('ReportDetailPage and AssistantPage wire Read Aloud, Telugu transcribe lang
   assert.match(detail, /t\.deleteReportBtn/)
   assert.match(detail, /navigate\('\/reports', \{ replace: true \}\)/)
 })
+
+test('ReportDetailPage and AssistantPage wire Copy and Edit message controls with i18n', async () => {
+  const { UI_TEXT } = await import('../src/utils/i18n.js')
+  assert.equal(UI_TEXT.en.copy, 'Copy')
+  assert.equal(UI_TEXT.en.copied, 'Copied!')
+  assert.equal(UI_TEXT.en.edit, 'Edit')
+  assert.equal(UI_TEXT.en.saveAndSend, 'Save & Send')
+  assert.equal(UI_TEXT.te.copied, 'కాపీ చేయబడింది!')
+  assert.ok(UI_TEXT.te.copy)
+  assert.ok(UI_TEXT.te.edit)
+  assert.ok(UI_TEXT.te.saveAndSend)
+
+  for (const rel of [
+    'src/pages/ReportDetailPage.jsx',
+    'src/pages/AssistantPage.jsx',
+  ]) {
+    const src = read(rel)
+    assert.match(src, /navigator\.clipboard\.writeText/)
+    assert.match(src, /handleCopyMessage/)
+    assert.match(src, /handleStartEditMessage/)
+    assert.match(src, /handleCancelEditMessage/)
+    assert.match(src, /t\.saveAndSend/)
+    assert.match(src, /t\.copied/)
+    assert.match(src, /slice\(0, idx\)/)
+  }
+})

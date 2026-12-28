@@ -49,6 +49,10 @@ export default function AssistantPage() {
   const [error, setError] = useState('')
   const [isRecording, setIsRecording] = useState(false)
   const [isTranscribing, setIsTranscribing] = useState(false)
+  const [copiedId, setCopiedId] = useState(null)
+  const [editingIdx, setEditingIdx] = useState(null)
+  const [editDraft, setEditDraft] = useState('')
+  const copyTimerRef = useRef(null)
   const mediaRecorderRef = useRef(null)
   const chunksRef = useRef([])
   const endRef = useRef(null)
@@ -57,8 +61,17 @@ export default function AssistantPage() {
     setHistory([])
     setSelectedReportId('')
     setError('')
+    setCopiedId(null)
+    setEditingIdx(null)
+    setEditDraft('')
     stopSpeech()
   }, [profileRevision, stopSpeech])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -80,11 +93,38 @@ export default function AssistantPage() {
     return lines.join('\n')
   }
 
-  const submitQuestion = async (raw) => {
+  const handleCopyMessage = async (msgId, text) => {
+    try {
+      await navigator.clipboard.writeText(text || '')
+      setCopiedId(msgId)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedId((prev) => (prev === msgId ? null : prev))
+      }, 2000)
+    } catch {
+      // Clipboard API unavailable or denied
+    }
+  }
+
+  const handleStartEditMessage = (idx, content) => {
+    setEditingIdx(idx)
+    setEditDraft(content || '')
+  }
+
+  const handleCancelEditMessage = () => {
+    setEditingIdx(null)
+    setEditDraft('')
+  }
+
+  const submitQuestion = async (raw, baseHistory = null) => {
     const trimmed = (raw || '').trim()
     if (!trimmed || loading) return
 
-    const next = [...history, { role: 'user', content: trimmed }]
+    const prior = Array.isArray(baseHistory) ? baseHistory : history
+    const next = [...prior, { role: 'user', content: trimmed }]
+    stopSpeech()
+    setEditingIdx(null)
+    setEditDraft('')
     setHistory(next)
     setQuestion('')
     setLoading(true)
@@ -103,7 +143,7 @@ export default function AssistantPage() {
             report_id: selectedReport?.report_id || null,
             question: trimmed,
             language,
-            history: history.map(({ role, content }) => ({ role, content })),
+            history: prior.map(({ role, content }) => ({ role, content })),
             report_context: buildContext(),
           }),
         },
@@ -237,76 +277,146 @@ export default function AssistantPage() {
               </div>
             </div>
           ) : (
-            history.map((msg, idx) => (
-              <div
-                key={idx}
-                className={`flex ${
-                  msg.role === 'user' ? 'justify-end' : 'justify-start'
-                }`}
-              >
+            history.map((msg, idx) => {
+              const isEditing = msg.role === 'user' && editingIdx === idx
+              const copyKey = `assistant-copy-${idx}`
+              const isCopied = copiedId === copyKey
+
+              return (
                 <div
-                  className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                    msg.role === 'user'
-                      ? 'bg-[#2F5D8A] text-white'
-                      : 'bg-white border border-[#E6E1D7] text-[#14263D] shadow-xs'
+                  key={idx}
+                  className={`flex flex-col ${
+                    msg.role === 'user' ? 'items-end' : 'items-start'
                   }`}
                 >
-                  <p className="whitespace-pre-wrap">{msg.content}</p>
-                  {msg.role === 'assistant' && speechSupported && (
-                    <div className="mt-2.5 flex items-center gap-2">
+                  <div
+                    className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                      msg.role === 'user'
+                        ? isEditing
+                          ? 'w-full bg-white border border-[#2F5D8A] text-[#14263D] shadow-xs'
+                          : 'bg-[#2F5D8A] text-white'
+                        : 'bg-white border border-[#E6E1D7] text-[#14263D] shadow-xs'
+                    }`}
+                  >
+                    {isEditing ? (
+                      <div className="space-y-2.5">
+                        <textarea
+                          rows={3}
+                          value={editDraft}
+                          onChange={(e) => setEditDraft(e.target.value)}
+                          className="w-full rounded-xl border border-[#D9D2C5] bg-[#FBF9F6] px-3 py-2 text-sm text-[#14263D] focus:border-[#2F5D8A] focus:bg-white focus:outline-none"
+                        />
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={handleCancelEditMessage}
+                            className="rounded-lg border border-[#E6E1D7] bg-white px-3 py-1.5 text-xs font-semibold text-[#4A5A6E] hover:bg-[#F8F6F2] cursor-pointer"
+                          >
+                            {t.cancel}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!editDraft.trim() || loading}
+                            onClick={() =>
+                              submitQuestion(editDraft, history.slice(0, idx))
+                            }
+                            className="rounded-lg bg-[#2F5D8A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#244B70] disabled:opacity-60 cursor-pointer"
+                          >
+                            {t.saveAndSend}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                    )}
+                    {msg.role === 'assistant' && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                        {speechSupported && (
+                          <button
+                            type="button"
+                            onClick={() => toggleSpeak(`assistant-msg-${idx}`, msg.content, language)}
+                            aria-label={
+                              speakingId === `assistant-msg-${idx}`
+                                ? t.stopReading
+                                : t.readMessageAloud
+                            }
+                            aria-pressed={speakingId === `assistant-msg-${idx}`}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                              speakingId === `assistant-msg-${idx}`
+                                ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                : 'border-[#E6E1D7] bg-[#F8F6F2] text-[#2F5D8A] hover:bg-[#EBF2F8]'
+                            }`}
+                          >
+                            <span aria-hidden="true">
+                              {speakingId === `assistant-msg-${idx}` ? '⏹' : '🔊'}
+                            </span>
+                            {speakingId === `assistant-msg-${idx}`
+                              ? t.stopReading
+                              : t.readMessageAloud}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleCopyMessage(copyKey, msg.content)}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#E6E1D7] bg-[#F8F6F2] px-2.5 py-0.5 text-[11px] font-semibold text-[#4A5A6E] hover:bg-[#EBF2F8] hover:text-[#2F5D8A] transition-colors cursor-pointer"
+                        >
+                          <span aria-hidden="true">{isCopied ? '✓' : '📋'}</span>
+                          {isCopied ? t.copied : t.copy}
+                        </button>
+                      </div>
+                    )}
+                    {msg.role === 'assistant' &&
+                      Array.isArray(msg.source_details) &&
+                      msg.source_details.length > 0 && (
+                        <div className="mt-3 pt-2.5 border-t border-[#EFEBE3] flex flex-wrap gap-1.5">
+                          {msg.source_details.map((src, sIdx) =>
+                            src.url ? (
+                              <a
+                                key={sIdx}
+                                href={src.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeTone(src.publisher)}`}
+                              >
+                                {src.label} ↗
+                              </a>
+                            ) : (
+                              <span
+                                key={sIdx}
+                                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeTone(src.publisher)}`}
+                              >
+                                {src.label}
+                              </span>
+                            )
+                          )}
+                        </div>
+                      )}
+                  </div>
+
+                  {msg.role === 'user' && !isEditing && (
+                    <div className="mt-1 flex items-center gap-2 pr-1">
                       <button
                         type="button"
-                        onClick={() => toggleSpeak(`assistant-msg-${idx}`, msg.content, language)}
-                        aria-label={
-                          speakingId === `assistant-msg-${idx}`
-                            ? t.stopReading
-                            : t.readMessageAloud
-                        }
-                        aria-pressed={speakingId === `assistant-msg-${idx}`}
-                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-                          speakingId === `assistant-msg-${idx}`
-                            ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                            : 'border-[#E6E1D7] bg-[#F8F6F2] text-[#2F5D8A] hover:bg-[#EBF2F8]'
-                        }`}
+                        onClick={() => handleCopyMessage(copyKey, msg.content)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5C6776] hover:text-[#2F5D8A] transition-colors cursor-pointer"
                       >
-                        <span aria-hidden="true">
-                          {speakingId === `assistant-msg-${idx}` ? '⏹' : '🔊'}
-                        </span>
-                        {speakingId === `assistant-msg-${idx}`
-                          ? t.stopReading
-                          : t.readMessageAloud}
+                        <span aria-hidden="true">{isCopied ? '✓' : '📋'}</span>
+                        {isCopied ? t.copied : t.copy}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => handleStartEditMessage(idx, msg.content)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5C6776] hover:text-[#2F5D8A] disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        <span aria-hidden="true">✏️</span>
+                        {t.edit}
                       </button>
                     </div>
                   )}
-                  {msg.role === 'assistant' &&
-                    Array.isArray(msg.source_details) &&
-                    msg.source_details.length > 0 && (
-                      <div className="mt-3 pt-2.5 border-t border-[#EFEBE3] flex flex-wrap gap-1.5">
-                        {msg.source_details.map((src, sIdx) =>
-                          src.url ? (
-                            <a
-                              key={sIdx}
-                              href={src.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeTone(src.publisher)}`}
-                            >
-                              {src.label} ↗
-                            </a>
-                          ) : (
-                            <span
-                              key={sIdx}
-                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeTone(src.publisher)}`}
-                            >
-                              {src.label}
-                            </span>
-                          )
-                        )}
-                      </div>
-                    )}
                 </div>
-              </div>
-            ))
+              )
+            })
           )}
           {loading && (
             <div className="flex justify-start">
